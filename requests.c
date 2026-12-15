@@ -1,26 +1,14 @@
-#include "py_common.h"
+#include "../bytes/percent.h"
+#include "../python/py_common.h"
 
 /* Pure C99 HTTP request/response model + URL parameter encoding + JSON helpers.
  * Mirrors the Python requests API cleanly across portable ZX, native, and web. */
 
 static char *encode_query_part(const char *s, size_t len) {
-  static const char *hex = "0123456789ABCDEF";
-  char *out = (char *)malloc(len * 3 + 1);
-  size_t pos = 0;
-  for (size_t i = 0; i < len; i++) {
-    unsigned char c = (unsigned char)s[i];
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-        c == '-' || c == '.' || c == '_' || c == '~') {
-      out[pos++] = (char)c;
-    } else if (c == ' ') {
-      out[pos++] = '+';
-    } else {
-      out[pos++] = '%';
-      out[pos++] = hex[c >> 4];
-      out[pos++] = hex[c & 0xf];
-    }
+  char *out = zx_percent_encode(s, len, NULL, 1);
+  if (!out) {
+    py_throw("MemoryError", "cannot encode query parameter");
   }
-  out[pos] = 0;
   return out;
 }
 
