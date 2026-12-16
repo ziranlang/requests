@@ -21,13 +21,19 @@ and exception types; grammar validation and original offsets use `ziran/json`'s
 shared scanner. The portable scanner allows 512 pending nonempty containers,
 with no additional frame for an innermost empty container.
 
+When no response encoding is set, JSON detects UTF-8, UTF-16 and UTF-32 from
+the leading BOM or null-byte pattern. `utils.guess_json_utf` exposes the same
+detection. Requests removes the detected BOM and calls shared strict byte
+decoders. A decoded JSON grammar error keeps its original document and
+codepoint position. Detection does not change `Response.encoding`.
+
 The implementation depends on `http` for transport and multipart wire encoding,
 `bytes` for binary encoding, `text` for UTF-8, `python-urllib` for URL operations,
 `python` for shared Python values and exceptions, and `json` for grammar
 diagnostics. See the exact revisions in `zx-package.json`.
 
 Remaining compatibility work includes decoder hooks and nonfinite JSON values,
-automatic UTF-16/32/BOM detection, additional codecs, streaming lifetime, cookies,
+additional text codecs and complete charset detection, streaming lifetime, cookies,
 digest/proxy authentication, retries, environment/proxy settings and complete
 nested namespaces. Shared host transport limits still apply. A passing public
 name probe establishes its observed operations only.

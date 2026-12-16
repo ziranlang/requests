@@ -1,6 +1,91 @@
+/* Encoding selection belongs to Requests; byte decoding is shared by bytes. */
+static Value json_encoding(Value data) {
+  size_t len = zx_length(data), sample = len < 4 ? len : 4;
+  unsigned a = sample > 0 ? byte_at(data, 0) : 0, b = sample > 1 ? byte_at(data, 1) : 0,
+           c = sample > 2 ? byte_at(data, 2) : 0, d = sample > 3 ? byte_at(data, 3) : 0;
+  if (sample == 4 && ((a == 255 && b == 254 && c == 0 && d == 0) ||
+                      (a == 0 && b == 0 && c == 254 && d == 255))) {
+    return zx("utf-32");
+  }
+  if (sample >= 3 && a == 239 && b == 187 && c == 191) {
+    return zx("utf-8-sig");
+  }
+  if (sample >= 2 && ((a == 255 && b == 254) || (a == 254 && b == 255))) {
+    return zx("utf-16");
+  }
+  int nulls = 0;
+  for (size_t i = 0; i < sample; i++) {
+    nulls += byte_at(data, i) == 0;
+  }
+  if (!nulls) {
+    return zx("utf-8");
+  }
+  if (nulls == 2) {
+    if (sample >= 3 && a == 0 && c == 0) {
+      return zx("utf-16-be");
+    }
+    if (sample == 4 && b == 0 && d == 0) {
+      return zx("utf-16-le");
+    }
+  }
+  if (nulls == 3) {
+    if (sample >= 3 && a == 0 && b == 0 && c == 0) {
+      return zx("utf-32-be");
+    }
+    if (sample == 4 && b == 0 && c == 0 && d == 0) {
+      return zx("utf-32-le");
+    }
+  }
+  return zx_null();
+}
+
+static Value guess_json_utf(Value context, Value args) {
+  (void)context;
+  return json_encoding(zx_get(args, 0));
+}
+
+static Value json_utf8(Value data, Value args) {
+  (void)args;
+  Value pending = zx_undefined();
+  return read_utf8(data, 0, zx_length(data), &pending, 0, 1);
+}
+
+static Value resp_json_document(Value self) {
+  Value data = zx_get(self, "content");
+  if (!zx_truth(zx_get(self, "encoding")) && zx_length(data) > 3) {
+    Value codec = json_encoding(data);
+    if (zx_equal(codec, "utf-16") || zx_equal(codec, "utf-16-le") ||
+        zx_equal(codec, "utf-16-be") || zx_equal(codec, "utf-32") ||
+        zx_equal(codec, "utf-32-le") || zx_equal(codec, "utf-32-be")) {
+      int width = zx_truth(zx_method(codec, "startsWith", "utf-16")) ? 2 : 4;
+      int bom = zx_equal(codec, "utf-16") || zx_equal(codec, "utf-32");
+      int little =
+          bom ? byte_at(data, 0) == 255 : zx_truth(zx_method(codec, "endsWith", "-le"));
+      ZxWideDecoded result = zx_bytes_decode_wide(
+          bom ? zx_method(data, "slice", width) : data, width, little);
+      if (strcmp(result.code, "ok") == 0) {
+        return result.text;
+      }
+    } else if (!py_absent(codec)) {
+      Value bytes = zx_equal(codec, "utf-8-sig") ? zx_method(data, "slice", 3) : data;
+      Value result = zxv_protect(zxv_bind(json_utf8, bytes));
+      if (zx_truth(zx_get(result, 0))) {
+        return zx_get(result, 1);
+      }
+      Value error = zx_get(result, 1);
+      if (!zx_equal(zx_get(error, "code"), "ERR_ENCODING_INVALID_ENCODED_DATA")) {
+        zxv_throw(error);
+      }
+    }
+  }
+  /* Upstream retries through the response text policy only if detection or
+   * Unicode decoding failed, never after a JSON grammar error. */
+  return zx_get(self, "text");
+}
+
 static Value resp_json(Value self, Value args) {
   (void)args;
-  Value doc = zx_get(self, "text");
+  Value doc = resp_json_document(self);
   ZxJsonDiagnostic diagnostic = zx_json_scan(doc);
   if (diagnostic.code != ZX_JSON_OK) {
     const char *message = "Expecting value";

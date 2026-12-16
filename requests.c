@@ -1,6 +1,7 @@
 #include <zx.h>
 #include "../bytes/ziran_bytes.h"
 #include "../bytes/encoding.h"
+#include "../bytes/unicode.h"
 #include "../json/scan.h"
 #include "../python/py_common.h"
 
@@ -334,7 +335,9 @@ static void zx_module_init(void) {
              "any");
   zxv_export("structures",
              zx_props("CaseInsensitiveDict", zxv_bind(dict_ctor, zx_bool(1))), "any");
-  zxv_export("utils", zx_props("default_headers", zxv_bind(default_headers, zx_null())),
+  zxv_export("utils",
+             zx_props("default_headers", zxv_bind(default_headers, zx_null()),
+                      "guess_json_utf", zxv_bind(guess_json_utf, zx_null())),
              "any");
   zxv_export("hooks",
              zx_props("default_hooks", zxv_bind(default_hooks, zx_null()), "HOOKS",
