@@ -12,6 +12,16 @@ use the shared HTTP client contract. Response content retains the original bytes
 `raise_for_status()` to raise `HTTPError` with the response and request attached.
 Transport failures use the Requests exception hierarchy.
 
+`iter_content` returns a stateful iterator. Raw reads begin when it advances,
+and raw EOF marks the response consumed. Cached content supports whole-body
+None, zero and negative chunk sizes, boolean integer sizes and incremental
+UTF-8 replacement decoding. `content` exhausts that iterator with 10240-byte
+read requests and caches bytes joined by the shared Bytes implementation.
+`close` closes an unconsumed raw object, then calls an available `release_conn`;
+it preserves the content cache and consumed flag. Close failures stop release.
+These operations have focused comparisons; complete transport streaming,
+all codecs and argument validation remain open.
+
 `Response.json(**kwargs)` returns the decoded JSON value. Numeric callbacks
 receive the original token spelling through `parse_int`, `parse_float` and
 `parse_constant`. `object_pairs_hook` receives ordered tuples, including duplicate
@@ -46,7 +56,7 @@ in `zx-package.json`.
 Remaining compatibility work includes arbitrary-precision default JSON integers,
 complete Python scalar/descriptor/slot semantics for decoder options,
 additional text codecs and complete charset
-detection, streaming lifetime, cookies,
+detection, complete streaming lifetime, cookies,
 digest/proxy authentication, retries, environment/proxy settings and complete
 nested namespaces. Shared host transport limits still apply. A passing public
 name probe establishes its observed operations only.

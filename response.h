@@ -234,52 +234,156 @@ static Value resp_raise(Value self, Value args) {
 static Value resp_close(Value self, Value args) {
   (void)args;
   Value raw = zx_get(self, "raw");
-  if (!py_absent(raw) && !py_absent(zx_get(raw, "close"))) {
-    zx_method(raw, "close");
+  if (!zx_truth(zx_get(self, "_content_consumed"))) {
+    Value close = py_absent(raw) ? zx_undefined() : zx_get(raw, "close");
+    if (zx_equal(close, zx_undefined())) {
+      py_throw_val("AttributeError", zx_join("'", py_type_name(raw),
+                                             "' object has no attribute 'close'"));
+    }
+    json_callback(close, zx_array());
   }
-  zx_set(self, "_content_consumed", zx_bool(1));
+  Value release = py_absent(raw) ? zx_null() : zx_get(raw, "release_conn");
+  if (!py_absent(release)) {
+    json_callback(release, zx_array());
+  }
   return zx_null();
+}
+
+/* Requests iterator state owns policy; byte decoding stays in bytes. */
+static Value resp_chunk_self(Value self, Value args) {
+  (void)args;
+  return self;
+}
+
+static Value resp_chunk_decode(Value self, Value data, int final) {
+  Value codec = zx_get(self, "_encoding");
+  if (py_absent(codec)) {
+    return data;
+  }
+  if (zx_equal(codec, "utf-8") || zx_equal(codec, "utf8") || zx_equal(codec, "utf_8")) {
+    Value pending = zx_get(self, "_pending");
+    Value decoded = read_utf8(data, 0, zx_length(data), &pending, !final, 0);
+    zx_set(self, "_pending", pending);
+    return decoded;
+  }
+  if (zx_equal(codec, "latin-1") || zx_equal(codec, "latin1") ||
+      zx_equal(codec, "iso-8859-1") || zx_equal(codec, "iso8859-1") ||
+      zx_equal(codec, "ascii") || zx_equal(codec, "us-ascii")) {
+    double invalid;
+    return zx_bytes_decode_single(
+        data, zx_equal(codec, "ascii") || zx_equal(codec, "us-ascii"), 1, &invalid);
+  }
+  py_throw("NotImplementedError", "Response character encoding is unavailable");
+  return zx_undefined();
+}
+
+static Value resp_chunk_advance(Value self, Value args) {
+  (void)args;
+  if (zx_truth(zx_get(self, "_done"))) {
+    return zx_props("done", zx_bool(1));
+  }
+  Value response = zx_get(self, "_response");
+  for (;;) {
+    Value data;
+    int final = 0;
+    if (zx_truth(zx_get(self, "_cached"))) {
+      Value source = zx_get(self, "_data");
+      double begin = zx_number(zx_get(self, "_offset")), length = zx_length(source);
+      if (begin >= length) {
+        final = 1;
+        data = zxv_new_bytes(zx(0));
+      } else {
+        double size = zx_number(zx_get(self, "_size"));
+        double end = size <= 0 || size > length - begin ? length : begin + size;
+        data = zx_method(source, "slice", begin, end);
+        zx_set(self, "_offset", end);
+      }
+    } else {
+      Value raw = zx_get(response, "raw");
+      if (!zx_truth(zx_get(self, "_started"))) {
+        zx_set(self, "_started", zx_bool(1));
+        if (!py_absent(raw) && !py_absent(zx_get(raw, "stream"))) {
+          Value stream =
+              zx_method(raw, "stream", zx_get(self, "_size"),
+                        zx_props("$keywords", zx_props("decode_content", zx_bool(1))));
+          if (!py_absent(zx_get(stream, "__iter__"))) {
+            stream = zx_method(stream, "__iter__");
+          }
+          zx_set(self, "_stream", stream);
+        }
+      }
+      Value stream = zx_get(self, "_stream");
+      if (!py_absent(stream)) {
+        Value step = zx_method(stream, "next");
+        final = zx_truth(zx_get(step, "done"));
+        data = final ? zxv_new_bytes(zx(0)) : zx_get(step, "value");
+      } else {
+        if (py_absent(raw) || py_absent(zx_get(raw, "read"))) {
+          py_throw("NotImplementedError", "Response stream reader is unavailable");
+        }
+        data = zx_method(raw, "read", zx_get(self, "_size"));
+        final = !zx_truth(data) || !zx_length(data);
+      }
+      if (final) {
+        final = 1;
+        data = zxv_new_bytes(zx(0));
+        zx_set(response, "_content_consumed", zx_bool(1));
+      }
+    }
+    if (final) {
+      zx_set(self, "_done", zx_bool(1));
+    }
+    Value result = resp_chunk_decode(self, data, final);
+    if ((!final && py_absent(zx_get(self, "_encoding"))) || zx_length(result)) {
+      return zx_props("done", zx_bool(0), "value", result);
+    }
+    if (final) {
+      return zx_props("done", zx_bool(1));
+    }
+  }
+}
+
+static Value resp_chunk_next(Value self, Value args) {
+  (void)args;
+  Value result = zxv_protect(zxv_bind(resp_chunk_advance, self));
+  if (!zx_truth(zx_get(result, 0))) {
+    zx_set(self, "_done", zx_bool(1));
+    zxv_throw(zx_get(result, 1));
+  }
+  return zx_get(result, 1);
 }
 
 static Value resp_chunks(Value self, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
-  Value size = py_arg(args, n, 0, kw, "chunk_size", zx(1)),
-        data = zx_get(self, "content"), out = zx_array();
-  int unicode = zx_truth(py_arg(args, n, 1, kw, "decode_unicode", zx_bool(0))) &&
-                !py_absent(zx_get(self, "encoding"));
-  size_t len = py_absent(data) ? 0 : zx_length(data);
-  if (!len) {
-    return out;
+  Value size = py_arg(args, n, 0, kw, "chunk_size", zx(1));
+  /* Lua nil is undefined at the value boundary. The argument list still
+   * distinguishes an explicit None from the omitted chunk-size default. */
+  if (zx_equal(zx_get(args, 0), zx_undefined()) &&
+      (n > 0 || (py_absent(kw) && zx_length(args) > 0))) {
+    size = zx_null();
   }
-  if (!py_absent(size) && (!zxv_is_number(size) || zx_number(size) <= 0 ||
-                           floor(zx_number(size)) != zx_number(size))) {
-    py_throw("ValueError", "Invalid chunk size");
+  int cached = zx_truth(zx_get(self, "_content_consumed"));
+  Value data = zx_get(self, "_content");
+  if (cached && zx_equal(zxv_typeof(data), "boolean")) {
+    py_throw("StreamConsumedError", "");
   }
-  size_t step =
-             py_absent(size) || zx_number(size) > len ? len : (size_t)zx_number(size),
-         begin = 0;
-  for (size_t end = step;; end += step) {
-    if (end > len) {
-      end = len;
-    }
-    size_t stop = end;
-    if (unicode) {
-      while (stop > begin && stop < len &&
-             ((unsigned)zx_number(zx_get(data, stop)) & 192) == 128) {
-        stop--;
-      }
-    }
-    if (stop > begin) {
-      Value chunk = zx_method(data, "slice", begin, stop);
-      zx_method(out, "push", unicode ? text_of(chunk) : chunk);
-      begin = stop;
-    }
-    if (end == len) {
-      break;
-    }
+  if (!py_absent(size) && !zx_equal(zxv_typeof(size), "boolean") &&
+      (!zxv_is_number(size) || !isfinite(zx_number(size)) ||
+       floor(zx_number(size)) != zx_number(size))) {
+    py_throw_val("TypeError",
+                 zx_join("chunk_size must be an int, it is instead a <class '",
+                         py_type_name(size), "'>."));
   }
-  return out;
+  int unicode = zx_truth(py_arg(args, n, 1, kw, "decode_unicode", zx_bool(0)));
+  Value codec = zx_get(self, "encoding");
+  Value cursor = zx_props("_response", self, "_cached", zx_bool(cached), "_data", data,
+                          "_size", size, "_offset", 0, "_done", zx_bool(0), "_encoding",
+                          unicode && !py_absent(codec) ? lower(codec) : zx_null(),
+                          "_pending", zx_undefined());
+  zx_set(cursor, "next", zxv_bind(resp_chunk_next, cursor));
+  zx_set(cursor, "__iter__", zxv_bind(resp_chunk_self, cursor));
+  return cursor;
 }
 
 static Value resp_lines(Value self, Value args) {
@@ -404,10 +508,16 @@ static Value response_property(Value context, Value args) {
       Value raw = zx_get(self, "raw");
       if (py_absent(raw) || zx_equal(zx_get(self, "status_code"), 0)) {
         data = zx_null();
-      } else if (!py_absent(zx_get(raw, "read"))) {
-        data = zx_method(raw, "read");
       } else {
-        py_throw("NotImplementedError", "Response stream reader is unavailable");
+        Value cursor = resp_chunks(self, zx_list(10240)), chunks = zx_array();
+        for (;;) {
+          Value next = zx_method(cursor, "next");
+          if (zx_truth(zx_get(next, "done"))) {
+            break;
+          }
+          zx_method(chunks, "push", zx_get(next, "value"));
+        }
+        data = zx_call(zx_import("../bytes/buffer.c", "zx_buffer_concat"), chunks);
       }
       zx_set(self, "_content", data);
     }
