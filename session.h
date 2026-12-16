@@ -10,7 +10,10 @@ static Value default_headers(Value ctx, Value args) {
 static Value adapter_send(Value a, Value args) {
   (void)a;
   Value p = zx_get(args, 0), options = zx_get(args, 1), headers = zx_get(p, "headers"),
-        names = zxv_keys(headers), wire = zx_array(), body = text_of(zx_get(p, "body"));
+        names = zxv_keys(headers), wire = zx_array(), body = zx_get(p, "body");
+  body = py_absent(body)     ? zx_array()
+         : py_is_bytes(body) ? py_to_array(body)
+                             : zx_call(encode, text_of(body));
   if (!zx_equal(opt(options, "verify", zx_bool(1)), zx_bool(1)) ||
       !py_absent(opt(options, "cert", zx_null())) ||
       zx_length(zxv_keys(opt(options, "proxies", zx_object())))) {
@@ -23,8 +26,7 @@ static Value adapter_send(Value a, Value args) {
     if (py_absent(val)) {
       continue;
     }
-    if (zx_equal(key, "content-length") &&
-        zx_equal(val, zx_text(zx_call(byte_count, body)))) {
+    if (zx_equal(key, "content-length") && zx_equal(val, zx_text(zx_length(body)))) {
       continue;
     }
     if ((zx_equal(key, "user-agent") || zx_equal(key, "connection") ||
@@ -42,7 +44,7 @@ static Value adapter_send(Value a, Value args) {
   Value raw = zx_call(execute,
                       zx_props("url", address, "method", zx_get(p, "method"), "headers",
                                wire, "body", body, "timeout", ms, "maxBytes", 5242880),
-                      byte_count);
+                      encode_hex, decode_hex);
   if (!zx_equal(zx_get(raw, "state"), "done")) {
     Value err = zx_get(raw, "error");
     py_throw_val(zx_equal(err, "timeout")   ? "Timeout"
@@ -57,7 +59,7 @@ static Value adapter_send(Value a, Value args) {
     zx_set(h, name, py_absent(prev) ? val : zx_join(prev, ", ", val));
   }
   Value code = zx_get(raw, "status"),
-        r = make_response(code, url, h, zx_get(raw, "body"),
+        r = make_response(code, url, h, zxv_new_bytes(zx_get(raw, "bytes")),
                           reason_for(zx_number(code)));
   zx_set(r, "request", p);
   return r;

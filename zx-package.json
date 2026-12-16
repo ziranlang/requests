@@ -1,13 +1,13 @@
 {
   "format": 1,
   "name": "ziran/requests",
-  "license": "BSD-3-Clause",
+  "license": "BSD-3-Clause AND Apache-2.0",
   "description": "Requests-compatible HTTP client API.",
   "dependencies": {
-    "ziran/bytes": "1ef51f04e099d2447e106f80489450b6aaff3d00",
-    "ziran/python": "fdb2dcc7080e6e6177c0bc1f550f3ac6fb334f2d",
-    "ziran/http": "36593e08d39bc46ccc8ef6fbe8d313be71bef371",
-    "ziran/python-urllib": "570634651aca9c925db81d76a11d62b11a8ddf1a",
+    "ziran/bytes": "51a9f78b14c85bcc74dbcebb65acfabca9692662",
+    "ziran/python": "4e97c41054cd1bac60a0ae6c532487d8d32d8455",
+    "ziran/http": "114cc67de76285eb340a1331d4a60639119be81b",
+    "ziran/python-urllib": "ab67c5bd0dc62fb8bf48aabb9ebf2bbeb23d03a2",
     "ziran/text": "ad2bdac38d257953978297380171943163a2c418"
   },
   "entries": {
@@ -17,12 +17,15 @@
     }
   },
   "assets": [
-    "LICENSE"
+    "LICENSE",
+    "REQUESTS-LICENSE.txt"
   ],
   "hosts": {
     "include": [
       "models.h",
+      "multipart.h",
       "session.h",
+      "status_codes.h",
       "response.h"
     ]
   }

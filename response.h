@@ -14,8 +14,10 @@ static Value resp_raise(Value self, Value args) {
     Value message =
         zx_join(code, zx_number(code) < 500 ? " Client Error: " : " Server Error: ",
                 zx_get(self, "reason"), " for url: ", zx_get(self, "url"));
-    zxv_throw(zx_props("kind", "HTTPError", "message", message, "response", self,
-                       "request", zx_get(self, "request"), "args", zx_list(message)));
+    zxv_throw(zx_props("kind", "HTTPError", "$type",
+                       zx_get(request_exception_types, "HTTPError"), "message", message,
+                       "response", self, "request", zx_get(self, "request"), "args",
+                       py_tuple_from_array(zx_list(message))));
   }
   return zx_null();
 }
@@ -180,11 +182,72 @@ static Value reason_for(int status) {
   }
 }
 
+static Value response_property(Value context, Value args) {
+  (void)args;
+  Value self = zx_get(context, 0);
+  int mode = zx_number(zx_get(context, 1));
+  if (mode == 5) {
+    Value data = zx_get(self, "_content");
+    if (zx_equal(data, zx_bool(0))) {
+      if (zx_truth(zx_get(self, "_content_consumed"))) {
+        py_throw("RuntimeError", "The content for this response was already consumed");
+      }
+      Value raw = zx_get(self, "raw");
+      if (py_absent(raw) || zx_equal(zx_get(self, "status_code"), 0)) {
+        data = zx_null();
+      } else if (!py_absent(zx_get(raw, "read"))) {
+        data = zx_method(raw, "read");
+      } else {
+        py_throw("NotImplementedError", "Response stream reader is unavailable");
+      }
+      zx_set(self, "_content", data);
+    }
+    zx_set(self, "_content_consumed", zx_bool(1));
+    return data;
+  }
+  if (mode == 4) {
+    Value data = zx_get(self, "content");
+    if (py_absent(data) || !zx_length(data)) {
+      return zx("");
+    }
+    Value codec = lower(opt(self, "encoding", zx("utf-8")));
+    if (zx_equal(codec, "latin-1") || zx_equal(codec, "latin1") ||
+        zx_equal(codec, "iso-8859-1") || zx_equal(codec, "iso8859-1") ||
+        zx_equal(codec, "ascii") || zx_equal(codec, "us-ascii")) {
+      double invalid;
+      return zx_bytes_decode_single(
+          data, zx_equal(codec, "ascii") || zx_equal(codec, "us-ascii"), 1, &invalid);
+    }
+    if (!zx_equal(codec, "utf-8") && !zx_equal(codec, "utf8") &&
+        !zx_equal(codec, "utf_8")) {
+      py_throw("NotImplementedError", "Response character encoding is unavailable");
+    }
+    Value pending = zx_undefined();
+    return read_utf8(data, 0, zx_length(data), &pending, 0, 0);
+  }
+  if (mode == 3) {
+    return parse_links(lookup(zx_get(self, "headers"), zx("link"), 1));
+  }
+  Value code = zx_get(self, "status_code");
+  if (mode == 0 && py_absent(code)) {
+    py_throw("TypeError", "status_code is None");
+  }
+  int status = zx_number(code);
+  if (mode == 0) {
+    return zx_bool(status < 400 || status >= 600);
+  }
+  int location = !py_absent(lookup(zx_get(self, "headers"), zx("location"), 1));
+  int permanent = status == 301 || status == 308;
+  return zx_bool(location && (mode == 2 ? permanent
+                                        : (permanent || status == 302 ||
+                                           status == 303 || status == 307)));
+}
+
 static Value make_response(Value code, Value url, Value headers, Value content,
                            Value reason) {
   Value h = mapping(headers, 1), type = lookup(h, zx("content-type"), 1),
-        encoding = zx_null(), text = text_of(content);
-  int status = py_absent(code) ? 0 : (int)zx_number(code);
+        encoding = zx_null();
+  Value data = py_absent(content) ? zx_null() : bytes_of(content);
   if (!py_absent(type)) {
     Value fields = zx_method(type, "split", ";");
     Value mime = lower(zx_get(fields, 0));
@@ -200,30 +263,31 @@ static Value make_response(Value code, Value url, Value headers, Value content,
       }
     }
   }
-  int permanent = status == 301 || status == 308,
-      location = !py_absent(lookup(h, zx("location"), 1));
-  Value apparent = zx_length(text) ? zx("ascii") : zx_null();
-  for (size_t i = 0; i < zx_length(text); i++) {
-    if (zx_char_code(text, i) > 127) {
+  size_t length = py_absent(data) ? 0 : zx_length(data);
+  Value apparent = length ? zx("ascii") : zx_null();
+  for (size_t i = 0; i < length; i++) {
+    if (zx_number(zx_get(data, i)) > 127) {
       apparent = zx("utf-8");
       break;
     }
   }
-  Value obj =
-      zx_props("status_code", code, "url", url, "headers", h, "reason", reason,
-               "encoding", encoding, "apparent_encoding", apparent, "text", text,
-               "content", py_absent(content) ? zx_null() : bytes_of(content), "ok",
-               zx_bool(status < 400 || status >= 600), "is_redirect",
-               zx_bool(location &&
-                       (permanent || status == 302 || status == 303 || status == 307)),
-               "is_permanent_redirect", zx_bool(location && permanent));
-  zx_set(obj, "links", parse_links(lookup(h, zx("link"), 1)));
+  Value obj = zx_props("status_code", code, "url", url, "headers", h, "reason", reason,
+                       "encoding", encoding, "apparent_encoding", apparent, "_content",
+                       py_absent(data) ? zx_bool(0) : data, "_content_consumed",
+                       zx_bool(!py_absent(data)));
+  const char *properties[] = {"ok",    "is_redirect", "is_permanent_redirect",
+                              "links", "text",        "content"};
+  for (int i = 0; i < 6; i++) {
+    zxv_define_property(obj, zx(properties[i]),
+                        zx_props("get", zxv_bind(response_property, zx_list(obj, i)),
+                                 "enumerable", zx_bool(1)));
+  }
   zx_set(obj, "history", zx_array());
   zx_set(obj, "next", zx_null());
   zx_set(obj, "request", zx_null());
   zx_set(obj, "raw", zx_null());
   zx_set(obj, "cookies", mapping(zx_null(), 0));
-  BIND(obj, "json", resp_json);
+  zx_set(obj, "json", zxv_mark_json_function(zxv_bind(resp_json, obj)));
   BIND(obj, "close", resp_close);
   BIND(obj, "raise_for_status", resp_raise);
   BIND(obj, "iter_content", resp_chunks);

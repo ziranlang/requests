@@ -1,16 +1,34 @@
 #include <zx.h>
 #include "../bytes/ziran_bytes.h"
+#include "../bytes/encoding.h"
 #include "../python/py_common.h"
+
+static Value request_exception_types;
+
+static void requests_throw_val(const char *kind, Value message) {
+  zxv_throw(zx_props("kind", kind, "message", message, "args",
+                     py_tuple_from_array(zx_list(message)), "$type",
+                     zx_get(request_exception_types, kind)));
+}
+
+static void requests_throw(const char *kind, const char *message) {
+  requests_throw_val(kind, zx(message));
+}
+
+#define py_throw requests_throw
+#define py_throw_val requests_throw_val
 #include "models.h"
 #include "response.h"
 #include "session.h"
+#include "status_codes.h"
 
 static Value exception(Value kind, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
   Value message = n ? zx_get(args, 0) : zx("");
   Value out = zx_props("kind", kind, "message", message, "args",
-                       zx_method(args, "slice", 0, n));
+                       py_tuple_from_array(zx_method(args, "slice", 0, n)), "$type",
+                       zx_get(request_exception_types, kind));
   Value response = opt(kw, "response", zx_null());
   zx_set(out, "response", response);
   zx_set(out, "request", opt(kw, "request", opt(response, "request", zx_null())));
@@ -26,7 +44,7 @@ static Value exception(Value kind, Value args) {
     zx_set(out, "colno", col);
     message = zx_join(message, ": line ", line, " column ", col, " (char ", pos, ")");
     zx_set(out, "message", message);
-    zx_set(out, "args", zx_list(message));
+    zx_set(out, "args", py_tuple_from_array(zx_list(message)));
   }
   return out;
 }
@@ -137,16 +155,13 @@ static void zx_module_init(void) {
   encode = zx_import("../text/utf8.c", "encodeUtf8");
   decode = zx_import("../text/utf8.c", "decodeUtf8");
   byte_count = zx_import("../text/utf8.c", "byteLength");
-  execute = zx_import("../http/client.c", "http_execute");
+  execute = zx_import("../http/client.c", "http_execute_binary");
+  encode_hex = zx_import("../bytes/bytes.c", "zx_bytes_encode_hex");
+  decode_hex = zx_import("../bytes/bytes.c", "zx_bytes_decode_hex");
   zxv_export("Request", zxv_bind(request_ctor, zx_null()), "(...args: any[]) => any");
   zxv_export("PreparedRequest", zxv_bind(prepared_ctor, zx_null()), "() => any");
   zxv_export("Response", zxv_bind(response_ctor, zx_null()), "(...args: any[]) => any");
-  zx_value codes = zxv_record(
-      "ok", zxv_number(200), "created", zxv_number(201), "accepted", zxv_number(202),
-      "no_content", zxv_number(204), "moved_permanently", zxv_number(301), "found",
-      zxv_number(302), "not_modified", zxv_number(304), "bad_request", zxv_number(400),
-      "unauthorized", zxv_number(401), "forbidden", zxv_number(403), "not_found",
-      zxv_number(404), "internal_server_error", zxv_number(500));
+  zx_value codes = status_codes();
   zxv_export("codes", codes, "Record<string, number>");
   zxv_export("Session", zxv_bind(session_ctor, zx_null()), "() => any");
   zxv_export("session", zxv_bind(session_ctor, zx_null()), "() => any");
@@ -169,6 +184,7 @@ static void zx_module_init(void) {
   zxv_export("options", zx_get(api, "options"), "(...args: any[]) => any");
   zxv_export("api", api, "any");
   Value exceptions = zx_object();
+  request_exception_types = exceptions;
   zx_set(exceptions, "ConnectTimeout", zxv_bind(exception, zx("ConnectTimeout")));
   zxv_export("ConnectTimeout", zx_get(exceptions, "ConnectTimeout"),
              "(...args: any[]) => any");
@@ -211,13 +227,27 @@ static void zx_module_init(void) {
   zx_set(exceptions, "InvalidSchema", zxv_bind(exception, zx("InvalidSchema")));
   zx_set(exceptions, "SSLError", zxv_bind(exception, zx("SSLError")));
   zx_set(exceptions, "ProxyError", zxv_bind(exception, zx("ProxyError")));
+  const char *extra_exceptions[] = {"InvalidJSONError",      "InvalidProxyURL",
+                                    "ChunkedEncodingError",  "ContentDecodingError",
+                                    "StreamConsumedError",   "RetryError",
+                                    "UnrewindableBodyError", "RequestsWarning"};
+  for (size_t i = 0; i < sizeof(extra_exceptions) / sizeof(*extra_exceptions); i++) {
+    Value name = zx(extra_exceptions[i]);
+    zx_set(exceptions, name, zxv_bind(exception, name));
+  }
   Value types = zx_import("../python/exceptions.c", "types");
+  Value base_http_error = zxv_bind(exception, zx("BaseHTTPError"));
+  zx_set(base_http_error, "kind", "BaseHTTPError");
+  zx_set(base_http_error, "__name__", "HTTPError");
+  zx_set(base_http_error, "__base__", zx_get(types, "Exception"));
+  zx_set(base_http_error, "__bases__",
+         py_tuple_from_array(zx_list(zx_get(types, "Exception"))));
   Value names = zxv_keys(exceptions);
   for (size_t i = 0; i < zx_length(names); i++) {
     Value name = zx_get(names, i), cls = zx_get(exceptions, name);
     zx_set(cls, "kind", name);
     zx_set(cls, "__name__", name);
-    Value base = zx_get(exceptions, "RequestException");
+    Value base = zx_get(exceptions, "RequestException"), second = zx_null();
     if (zx_equal(name, "RequestException")) {
       base = zx_get(types, "OSError");
     } else if (zx_equal(name, "ReadTimeout")) {
@@ -225,11 +255,36 @@ static void zx_module_init(void) {
     } else if (zx_equal(name, "ConnectTimeout") || zx_equal(name, "SSLError") ||
                zx_equal(name, "ProxyError")) {
       base = zx_get(exceptions, "ConnectionError");
+      if (zx_equal(name, "ConnectTimeout")) {
+        second = zx_get(exceptions, "Timeout");
+      }
+    } else if (zx_equal(name, "JSONDecodeError")) {
+      base = zx_get(exceptions, "InvalidJSONError");
+      second = zx_get(types, "JSONDecodeError");
+    } else if (zx_equal(name, "MissingSchema") || zx_equal(name, "InvalidSchema") ||
+               zx_equal(name, "InvalidURL") || zx_equal(name, "InvalidHeader")) {
+      second = zx_get(types, "ValueError");
+    } else if (zx_equal(name, "InvalidProxyURL")) {
+      base = zx_get(exceptions, "InvalidURL");
+    } else if (zx_equal(name, "StreamConsumedError")) {
+      second = zx_get(types, "TypeError");
+    } else if (zx_equal(name, "ContentDecodingError")) {
+      second = base_http_error;
+    } else if (zx_equal(name, "FileModeWarning")) {
+      base = zx_get(exceptions, "RequestsWarning");
+      second = zx_get(types, "DeprecationWarning");
+    } else if (zx_equal(name, "RequestsDependencyWarning")) {
+      base = zx_get(exceptions, "RequestsWarning");
     } else if (zx_truth(zx_method(name, "endsWith", "Warning"))) {
       base = zx_get(types, "Warning");
     }
     zx_set(cls, "__base__", base);
+    zx_set(
+        cls, "__bases__",
+        py_tuple_from_array(py_absent(second) ? zx_list(base) : zx_list(base, second)));
   }
+  zx_set(exceptions, "BaseHTTPError", base_http_error);
+  zx_set(exceptions, "CompatJSONDecodeError", zx_get(types, "JSONDecodeError"));
   zxv_export("exceptions", exceptions, "any");
   zxv_export(
       "check_compatibility", zxv_bind(compatibility, zx_null()),
@@ -282,7 +337,8 @@ static void zx_module_init(void) {
   zxv_export("status_codes", zx_props("codes", codes), "any");
   /* Public version constants of the pinned Requests reference environment.
      These describe API compatibility, not host dependencies. */
-  Value urllib3 = zx_props("__version__", "2.3.0", "util",
+  Value urllib3 = zx_props("__version__", "2.3.0", "exceptions",
+                           zx_props("HTTPError", base_http_error), "util",
                            zx_props("parse_url", zxv_bind(parse_url, zx_null())));
   zxv_export("urllib3", urllib3, "any");
   zxv_export("packages", zx_props("urllib3", urllib3), "any");

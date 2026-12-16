@@ -1,7 +1,7 @@
 /* API objects carry only request state. All clients share the URI, encoding
  * and HTTP implementations, including when multiple frontends are linked. */
 static Value split_url, join_url, quote_url, urlencode, encode, decode, byte_count,
-    execute, quote_json;
+    execute, quote_json, encode_hex, decode_hex;
 
 static Value opt(Value obj, const char *key, Value otherwise) {
   if (py_absent(obj)) {
@@ -81,15 +81,32 @@ static Value dict_ctor(Value ctx, Value args) {
 
 static Value merge(Value before, Value after, int headers) {
   Value first = mapping(before, headers), second = mapping(after, headers),
-        keys = zxv_keys(first);
+        keys = zxv_keys(first), out = mapping(zx_null(), headers);
   for (size_t i = 0; i < zx_length(keys); i++) {
     Value k = zx_get(keys, i);
-    if (py_absent(lookup(second, k, headers)) &&
-        zx_equal(zx_get(second, k), zx_undefined())) {
-      zx_set(second, k, zx_get(first, k));
+    /* An explicit None removes a session default. Presence and value are
+     * separate, including when the override uses different header casing. */
+    Value names = zxv_keys(second);
+    int present = 0;
+    for (size_t j = 0; j < zx_length(names); j++) {
+      Value name = zx_get(names, j);
+      if (zx_equal(headers ? lower(k) : k, headers ? lower(name) : name)) {
+        present = 1;
+        break;
+      }
+    }
+    if (!present && !py_absent(zx_get(first, k))) {
+      zx_set(out, k, zx_get(first, k));
     }
   }
-  return second;
+  keys = zxv_keys(second);
+  for (size_t i = 0; i < zx_length(keys); i++) {
+    Value k = zx_get(keys, i), v = zx_get(second, k);
+    if (!py_absent(v)) {
+      zx_set(out, k, v);
+    }
+  }
+  return out;
 }
 
 static Value form(Value data) {
@@ -103,7 +120,16 @@ static Value form(Value data) {
   for (size_t i = 0; i < zx_length(entries); i++) {
     Value pair = zx_get(entries, i), v = zx_get(pair, 1);
     if (!py_absent(v)) {
-      zx_method(pairs, "push", pair);
+      if (zxv_is_array(v)) {
+        for (size_t j = 0; j < zx_length(v); j++) {
+          Value item = zx_get(v, j);
+          if (!py_absent(item)) {
+            zx_method(pairs, "push", zx_list(zx_get(pair, 0), item));
+          }
+        }
+      } else {
+        zx_method(pairs, "push", pair);
+      }
     }
   }
   return zx_call(urlencode, pairs, zx_bool(1));
@@ -163,7 +189,11 @@ static Value prepare_url(Value p, Value args) {
     if (!zx_length(host)) {
       py_throw("InvalidURL", "No host supplied");
     }
-    host = lower(host);
+    /* Userinfo is case sensitive; only the hostname is normalized. */
+    int at = zx_number(zx_method(host, "lastIndexOf", "@"));
+    host = at < 0 ? lower(host)
+                  : zx_join(zx_method(host, "slice", 0, at + 1),
+                            lower(zx_method(host, "slice", at + 1)));
     if (!zx_length(path)) {
       path = zx("/");
     }
@@ -258,6 +288,8 @@ static Value json_body(Value v, Value ancestors) {
   return zx_join(array ? "[" : "{", zx_method(parts, "join", ", "), array ? "]" : "}");
 }
 
+#include "multipart.h"
+
 static Value prepare_body(Value p, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
@@ -265,19 +297,20 @@ static Value prepare_body(Value p, Value args) {
         files = py_arg(args, n, 1, kw, "files", zx_null()),
         json = py_arg(args, n, 2, kw, "json", zx_null()), body = zx_null(),
         type = zx_null();
-  if (!py_absent(files) && zx_length(py_map_entries(files))) {
-    py_throw("NotImplementedError", "multipart uploads require binary transport");
-  }
-  if (!py_absent(data) && (zxv_is_string(data) || py_is_bytes(data))) {
+  int has_files = !py_absent(files) &&
+                  zx_length(zxv_is_array(files) ? files : py_map_entries(files));
+  int has_data = !py_absent(data) && zx_truth(data) &&
+                 (!(zxv_is_string(data) || py_is_bytes(data) || zxv_is_array(data)) ||
+                  zx_length(data));
+  if (has_files) {
+    body = multipart_body(data, files, &type);
+  } else if (has_data && (zxv_is_string(data) || py_is_bytes(data))) {
     body = data;
-  } else if (!py_absent(data)) {
-    Value s = form(data);
-    if (zx_length(s)) {
-      body = s;
-      type = zx("application/x-www-form-urlencoded");
-    }
+  } else if (has_data) {
+    body = form(data);
+    type = zx("application/x-www-form-urlencoded");
   }
-  if (py_absent(body) && !py_absent(json)) {
+  if (!has_data && !has_files && !py_absent(json)) {
     body = bytes_of(json_body(json, zx_array()));
     type = zx("application/json");
   }
@@ -389,31 +422,33 @@ static Value build(Value p, Value r) {
   return p;
 }
 
-static Value request_values(Value args, int prepared) {
+static Value request_values(Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
-  /* The original portable overload accepts (method,url,headers,data,params,json). */
-  int short_form = !prepared && n >= 4 && n <= 6 && py_absent(kw);
+  const char *const names[] = {"method", "url",  "headers", "files", "data",
+                               "params", "auth", "cookies", "hooks", "json"};
+  if (n > 10) {
+    py_throw("TypeError", "too many positional arguments");
+  }
+  py_validate_keywords(kw, n, names, 10);
   Value r = zx_object();
 #define ARG(i, name, def) zx_set(r, #name, py_arg(args, n, i, kw, #name, def))
   ARG(0, method, zx_null());
   ARG(1, url, zx_null());
   ARG(2, headers, zx_object());
-  if (!short_form) {
-    ARG(3, files, zx_array());
-  }
-  ARG(short_form ? 3 : 4, data, zx_array());
-  ARG(short_form ? 4 : 5, params, zx_object());
+  ARG(3, files, zx_array());
+  ARG(4, data, zx_array());
+  ARG(5, params, zx_object());
   ARG(6, auth, zx_null());
   ARG(7, cookies, zx_null());
   ARG(8, hooks, zx_null());
-  ARG(short_form ? 5 : 9, json, zx_null());
+  ARG(9, json, zx_null());
 #undef ARG
   return r;
 }
 
 static Value prepare(Value p, Value args) {
-  build(p, request_values(args, 1));
+  build(p, request_values(args));
   return zx_null();
 }
 
@@ -449,7 +484,7 @@ static Value req_prepare(Value r, Value args) {
 
 static Value request_ctor(Value ctx, Value args) {
   (void)ctx;
-  Value r = request_values(args, 0);
+  Value r = request_values(args);
   init_hooks(r, zx_get(r, "hooks"));
   BIND(r, "prepare", req_prepare);
   return r;
