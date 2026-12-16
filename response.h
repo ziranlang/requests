@@ -1,6 +1,64 @@
 static Value resp_json(Value self, Value args) {
   (void)args;
-  Value parsed = zxv_json_parse_safe(zx_get(self, "text"));
+  Value doc = zx_get(self, "text");
+  ZxJsonDiagnostic diagnostic = zx_json_scan(doc);
+  if (diagnostic.code != ZX_JSON_OK) {
+    const char *message = "Expecting value";
+    switch (diagnostic.code) {
+    case ZX_JSON_KEY:
+      message = "Expecting property name enclosed in double quotes";
+      break;
+    case ZX_JSON_COLON:
+      message = "Expecting ':' delimiter";
+      break;
+    case ZX_JSON_COMMA:
+      message = "Expecting ',' delimiter";
+      break;
+    case ZX_JSON_TRAILING_OBJECT_COMMA:
+      message = "Illegal trailing comma before end of object";
+      break;
+    case ZX_JSON_TRAILING_ARRAY_COMMA:
+      message = "Illegal trailing comma before end of array";
+      break;
+    case ZX_JSON_EXTRA:
+      message = "Extra data";
+      break;
+    case ZX_JSON_STRING_END:
+      message = "Unterminated string starting at";
+      break;
+    case ZX_JSON_CONTROL:
+      message = "Invalid control character at";
+      break;
+    case ZX_JSON_ESCAPE:
+      message = "Invalid \\escape";
+      break;
+    case ZX_JSON_UNICODE_ESCAPE:
+      message = "Invalid \\uXXXX escape";
+      break;
+    case ZX_JSON_DEPTH:
+      py_throw("RecursionError", "JSON nesting exceeds the portable decoder limit");
+      break;
+    default:
+      break;
+    }
+    if (diagnostic.offset == 0 && zx_length(doc) && zx_char_code(doc, 0) == 65279) {
+      message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
+    }
+    /* Grammar offsets use UTF-16 units; the public Python exception uses
+     * codepoints, counting an astral surrogate pair as one character. */
+    size_t pos = 0;
+    for (size_t at = 0; at < diagnostic.offset; at++, pos++) {
+      double c = zx_char_code(doc, at);
+      if (c >= 55296 && c <= 56319 && at + 1 < diagnostic.offset) {
+        double next = zx_char_code(doc, at + 1);
+        if (next >= 56320 && next <= 57343) {
+          at++;
+        }
+      }
+    }
+    zxv_throw(exception(zx("JSONDecodeError"), zx_list(zx(message), doc, pos)));
+  }
+  Value parsed = zxv_json_parse_safe(doc);
   if (!zx_truth(zx_get(parsed, "ok"))) {
     py_throw("JSONDecodeError", "Invalid JSON in response");
   }

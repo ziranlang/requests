@@ -7,6 +7,7 @@
     "ziran/bytes": "51a9f78b14c85bcc74dbcebb65acfabca9692662",
     "ziran/python": "4e97c41054cd1bac60a0ae6c532487d8d32d8455",
     "ziran/http": "114cc67de76285eb340a1331d4a60639119be81b",
+    "ziran/json": "34da83f244e5d2610d32d1d65180846c58d9d682",
     "ziran/python-urllib": "ab67c5bd0dc62fb8bf48aabb9ebf2bbeb23d03a2",
     "ziran/text": "ad2bdac38d257953978297380171943163a2c418"
   },

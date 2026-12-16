@@ -1,9 +1,11 @@
 #include <zx.h>
 #include "../bytes/ziran_bytes.h"
 #include "../bytes/encoding.h"
+#include "../json/scan.h"
 #include "../python/py_common.h"
 
 static Value request_exception_types;
+static Value exception(Value kind, Value args);
 
 static void requests_throw_val(const char *kind, Value message) {
   zxv_throw(zx_props("kind", kind, "message", message, "args",
@@ -33,10 +35,16 @@ static Value exception(Value kind, Value args) {
   zx_set(out, "response", response);
   zx_set(out, "request", opt(kw, "request", opt(response, "request", zx_null())));
   if (zx_equal(kind, "JSONDecodeError") && n == 3) {
-    Value doc = zx_get(args, 1), pos = zx_get(args, 2),
-          prefix = zx_method(doc, "slice", 0, pos);
-    int line = zx_length(zx_method(prefix, "split", "\n")),
-        col = zx_number(pos) - zx_number(zx_method(prefix, "lastIndexOf", "\n"));
+    Value doc = zx_get(args, 1), pos = zx_get(args, 2), chars = py_to_array(doc);
+    int line = 1, col = 1;
+    for (size_t i = 0; i < zx_number(pos) && i < zx_length(chars); i++) {
+      if (zx_equal(zx_get(chars, i), "\n")) {
+        line++;
+        col = 1;
+      } else {
+        col++;
+      }
+    }
     zx_set(out, "msg", message);
     zx_set(out, "doc", doc);
     zx_set(out, "pos", pos);
