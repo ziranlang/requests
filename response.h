@@ -1,0 +1,245 @@
+static Value resp_json(Value self, Value args) {
+  (void)args;
+  Value parsed = zxv_json_parse_safe(zx_get(self, "text"));
+  if (!zx_truth(zx_get(parsed, "ok"))) {
+    py_throw("JSONDecodeError", "Invalid JSON in response");
+  }
+  return zx_get(parsed, "value");
+}
+
+static Value resp_raise(Value self, Value args) {
+  (void)args;
+  Value code = zx_get(self, "status_code");
+  if (zx_number(code) >= 400 && zx_number(code) < 600) {
+    Value message =
+        zx_join(code, zx_number(code) < 500 ? " Client Error: " : " Server Error: ",
+                zx_get(self, "reason"), " for url: ", zx_get(self, "url"));
+    zxv_throw(zx_props("kind", "HTTPError", "message", message, "response", self,
+                       "request", zx_get(self, "request"), "args", zx_list(message)));
+  }
+  return zx_null();
+}
+
+static Value resp_close(Value self, Value args) {
+  (void)args;
+  Value raw = zx_get(self, "raw");
+  if (!py_absent(raw) && !py_absent(zx_get(raw, "close"))) {
+    zx_method(raw, "close");
+  }
+  zx_set(self, "_content_consumed", zx_bool(1));
+  return zx_null();
+}
+
+static Value resp_chunks(Value self, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  Value size = py_arg(args, n, 0, kw, "chunk_size", zx(1)),
+        data = zx_get(self, "content"), out = zx_array();
+  int unicode = zx_truth(py_arg(args, n, 1, kw, "decode_unicode", zx_bool(0))) &&
+                !py_absent(zx_get(self, "encoding"));
+  size_t len = py_absent(data) ? 0 : zx_length(data);
+  if (!len) {
+    return out;
+  }
+  if (!py_absent(size) && (!zxv_is_number(size) || zx_number(size) <= 0 ||
+                           floor(zx_number(size)) != zx_number(size))) {
+    py_throw("ValueError", "Invalid chunk size");
+  }
+  size_t step =
+             py_absent(size) || zx_number(size) > len ? len : (size_t)zx_number(size),
+         begin = 0;
+  for (size_t end = step;; end += step) {
+    if (end > len) {
+      end = len;
+    }
+    size_t stop = end;
+    if (unicode) {
+      while (stop > begin && stop < len &&
+             ((unsigned)zx_number(zx_get(data, stop)) & 192) == 128) {
+        stop--;
+      }
+    }
+    if (stop > begin) {
+      Value chunk = zx_method(data, "slice", begin, stop);
+      zx_method(out, "push", unicode ? text_of(chunk) : chunk);
+      begin = stop;
+    }
+    if (end == len) {
+      break;
+    }
+  }
+  return out;
+}
+
+static Value resp_lines(Value self, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  Value sep = py_arg(args, n, 2, kw, "delimiter", zx_null()),
+        text = zx_get(self, "text"), out = zx_array();
+  int unicode = zx_truth(py_arg(args, n, 1, kw, "decode_unicode", zx_bool(0))) &&
+                !py_absent(zx_get(self, "encoding"));
+  if (!zx_length(text)) {
+    return out;
+  }
+  if (py_absent(sep)) {
+    text =
+        zx_method(zx_method(zx_method(zx_method(text, "split", "\r\n"), "join", "\n"),
+                            "split", "\r"),
+                  "join", "\n");
+  }
+  Value lines = zx_method(text, "split", py_absent(sep) ? zx("\n") : text_of(sep));
+  size_t len = zx_length(lines);
+  if (py_absent(sep) && len && zx_equal(zx_get(lines, len - 1), "")) {
+    len--;
+  }
+  for (size_t i = 0; i < len; i++) {
+    Value line = zx_get(lines, i);
+    zx_method(out, "push", unicode ? line : bytes_of(line));
+  }
+  return out;
+}
+
+static Value parse_links(Value header) {
+  Value out = zx_object();
+  if (py_absent(header)) {
+    return out;
+  }
+  Value links = zx_method(header, "split", ",");
+  for (size_t i = 0; i < zx_length(links); i++) {
+    Value fields = zx_method(zx_get(links, i), "split", ";"),
+          url = zx_method(zx_get(fields, 0), "trim");
+    if (zx_truth(zx_method(url, "startsWith", "<")) &&
+        zx_truth(zx_method(url, "endsWith", ">"))) {
+      url = zx_method(url, "slice", 1, -1);
+    }
+    Value link = zx_props("url", url);
+    for (size_t j = 1; j < zx_length(fields); j++) {
+      Value part = zx_method(zx_get(fields, j), "trim"),
+            at = zx_method(part, "indexOf", "=");
+      if (zx_number(at) < 1) {
+        continue;
+      }
+      Value val = zx_method(zx_method(part, "slice", zx_number(at) + 1), "trim");
+      if (zx_truth(zx_method(val, "startsWith", "\"")) &&
+          zx_truth(zx_method(val, "endsWith", "\""))) {
+        val = zx_method(val, "slice", 1, -1);
+      }
+      zx_set(link, zx_method(part, "slice", 0, at), val);
+    }
+    zx_set(out, opt(link, "rel", url), link);
+  }
+  return out;
+}
+
+static Value reason_for(int status) {
+  switch (status) {
+  case 200:
+    return zx("OK");
+  case 201:
+    return zx("Created");
+  case 202:
+    return zx("Accepted");
+  case 204:
+    return zx("No Content");
+  case 301:
+    return zx("Moved Permanently");
+  case 302:
+    return zx("Found");
+  case 303:
+    return zx("See Other");
+  case 304:
+    return zx("Not Modified");
+  case 307:
+    return zx("Temporary Redirect");
+  case 308:
+    return zx("Permanent Redirect");
+  case 400:
+    return zx("Bad Request");
+  case 401:
+    return zx("Unauthorized");
+  case 403:
+    return zx("Forbidden");
+  case 404:
+    return zx("Not Found");
+  case 405:
+    return zx("Method Not Allowed");
+  case 409:
+    return zx("Conflict");
+  case 418:
+    return zx("I'm a Teapot");
+  case 429:
+    return zx("Too Many Requests");
+  case 500:
+    return zx("Internal Server Error");
+  case 502:
+    return zx("Bad Gateway");
+  case 503:
+    return zx("Service Unavailable");
+  default:
+    return zx("");
+  }
+}
+
+static Value make_response(Value code, Value url, Value headers, Value content,
+                           Value reason) {
+  Value h = mapping(headers, 1), type = lookup(h, zx("content-type"), 1),
+        encoding = zx_null(), text = text_of(content);
+  int status = py_absent(code) ? 0 : (int)zx_number(code);
+  if (!py_absent(type)) {
+    Value fields = zx_method(type, "split", ";");
+    Value mime = lower(zx_get(fields, 0));
+    if (zx_equal(mime, "application/json")) {
+      encoding = zx("utf-8");
+    } else if (zx_truth(zx_method(mime, "startsWith", "text/"))) {
+      encoding = zx("ISO-8859-1");
+    }
+    for (size_t i = 1; i < zx_length(fields); i++) {
+      Value param = zx_method(zx_get(fields, i), "trim");
+      if (zx_truth(zx_method(lower(param), "startsWith", "charset="))) {
+        encoding = zx_method(param, "slice", 8);
+      }
+    }
+  }
+  int permanent = status == 301 || status == 308,
+      location = !py_absent(lookup(h, zx("location"), 1));
+  Value apparent = zx_length(text) ? zx("ascii") : zx_null();
+  for (size_t i = 0; i < zx_length(text); i++) {
+    if (zx_char_code(text, i) > 127) {
+      apparent = zx("utf-8");
+      break;
+    }
+  }
+  Value obj =
+      zx_props("status_code", code, "url", url, "headers", h, "reason", reason,
+               "encoding", encoding, "apparent_encoding", apparent, "text", text,
+               "content", py_absent(content) ? zx_null() : bytes_of(content), "ok",
+               zx_bool(status < 400 || status >= 600), "is_redirect",
+               zx_bool(location &&
+                       (permanent || status == 302 || status == 303 || status == 307)),
+               "is_permanent_redirect", zx_bool(location && permanent));
+  zx_set(obj, "links", parse_links(lookup(h, zx("link"), 1)));
+  zx_set(obj, "history", zx_array());
+  zx_set(obj, "next", zx_null());
+  zx_set(obj, "request", zx_null());
+  zx_set(obj, "raw", zx_null());
+  zx_set(obj, "cookies", mapping(zx_null(), 0));
+  BIND(obj, "json", resp_json);
+  BIND(obj, "close", resp_close);
+  BIND(obj, "raise_for_status", resp_raise);
+  BIND(obj, "iter_content", resp_chunks);
+  BIND(obj, "iter_lines", resp_lines);
+  return obj;
+}
+
+static Value response_ctor(Value ctx, Value args) {
+  (void)ctx;
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  Value code = py_arg(args, n, 0, kw, "status_code", zx_null());
+  return make_response(
+      code, py_arg(args, n, 1, kw, "url", zx_null()),
+      py_arg(args, n, 2, kw, "headers", zx_object()),
+      py_arg(args, n, 3, kw, "content", zx_null()),
+      py_arg(args, n, 4, kw, "reason",
+             py_absent(code) ? zx_null() : reason_for(zx_number(code))));
+}

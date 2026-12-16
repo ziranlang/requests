@@ -1,251 +1,146 @@
-#include "../bytes/percent.h"
+#include <zx.h>
+#include "../bytes/ziran_bytes.h"
 #include "../python/py_common.h"
+#include "models.h"
+#include "response.h"
+#include "session.h"
 
-/* Pure C99 HTTP request/response model + URL parameter encoding + JSON helpers.
- * Mirrors the Python requests API cleanly across portable ZX, native, and web. */
-
-static char *encode_query_part(const char *s, size_t len) {
-  char *out = zx_percent_encode(s, len, NULL, 1);
-  if (!out) {
-    py_throw("MemoryError", "cannot encode query parameter");
+static Value exception(Value kind, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  Value message = n ? zx_get(args, 0) : zx("");
+  Value out = zx_props("kind", kind, "message", message, "args",
+                       zx_method(args, "slice", 0, n));
+  Value response = opt(kw, "response", zx_null());
+  zx_set(out, "response", response);
+  zx_set(out, "request", opt(kw, "request", opt(response, "request", zx_null())));
+  if (zx_equal(kind, "JSONDecodeError") && n == 3) {
+    Value doc = zx_get(args, 1), pos = zx_get(args, 2),
+          prefix = zx_method(doc, "slice", 0, pos);
+    int line = zx_length(zx_method(prefix, "split", "\n")),
+        col = zx_number(pos) - zx_number(zx_method(prefix, "lastIndexOf", "\n"));
+    zx_set(out, "msg", message);
+    zx_set(out, "doc", doc);
+    zx_set(out, "pos", pos);
+    zx_set(out, "lineno", line);
+    zx_set(out, "colno", col);
+    message = zx_join(message, ": line ", line, " column ", col, " (char ", pos, ")");
+    zx_set(out, "message", message);
+    zx_set(out, "args", zx_list(message));
   }
   return out;
 }
 
-static zx_value append_params(zx_value url, zx_value params) {
-  if (py_absent(params)) {
-    return url;
+static Value version(Value s, int allow_pair) {
+  Value parts = zx_method(s, "split", ".");
+  size_t len = zx_length(parts);
+  if (allow_pair && len == 2) {
+    zx_method(parts, "push", "0");
   }
-  zx_value entries = py_map_entries(params);
-  size_t len = (size_t)zxv_length(entries);
-  if (len == 0) {
-    return url;
+  if (zx_length(parts) < 3 || (allow_pair && len > 3)) {
+    py_throw("ValueError", "Invalid version");
   }
-  zx_value parts = zxv_array();
-  for (size_t i = 0; i < len; i++) {
-    zx_value pair = zxv_get(entries, zxv_number((double)i));
-    size_t kl = 0, vl = 0;
-    char *k = py_cstr(zxv_get(pair, zxv_number(0)), &kl);
-    char *v = py_cstr(zxv_get(pair, zxv_number(1)), &vl);
-    char *ek = encode_query_part(k, kl);
-    char *ev = encode_query_part(v, vl);
-    zxv_set(parts, zxv_number((double)i),
-            zxv_concat(zxv_string(ek), zxv_concat(zxv_string("="), zxv_string(ev))));
-    free(k);
-    free(v);
-    free(ek);
-    free(ev);
+  for (int i = 0; i < 3; i++) {
+    Value x = zx_get(parts, i);
+    if (!zx_length(x)) {
+      py_throw("ValueError", "Invalid version");
+    }
+    int num = 0;
+    for (size_t j = 0; j < zx_length(x); j++) {
+      int c = zx_char_code(x, j);
+      if (c < '0' || c > '9' || num > 10000000) {
+        py_throw("ValueError", "Invalid version");
+      }
+      num = num * 10 + c - '0';
+    }
+    zx_set(parts, i, num);
   }
-  zx_value qs = zxv_method1(parts, "join", zxv_string("&"));
-  char *u = py_cstr(url, NULL);
-  const char *sep = strchr(u, '?') ? "&" : "?";
-  free(u);
-  return zxv_concat(url, zxv_concat(zxv_string(sep), qs));
+  return parts;
 }
 
-static zx_value normalize_headers(zx_value raw) {
-  zx_value out = zxv_object();
-  if (py_absent(raw)) {
-    return out;
+static Value compatibility(Value ctx, Value args) {
+  (void)ctx;
+  Value v = version(zx_get(args, 0), 1), c = zx_get(args, 1), cn = zx_get(args, 2);
+  int major = zx_number(zx_get(v, 0));
+  if (major < 1 || (major == 1 && zx_number(zx_get(v, 1)) < 21)) {
+    py_throw("AssertionError", "Unsupported urllib3 version");
   }
-  zx_value entries = py_map_entries(raw);
-  size_t len = (size_t)zxv_length(entries);
-  for (size_t i = 0; i < len; i++) {
-    zx_value pair = zxv_get(entries, zxv_number((double)i));
-    zxv_set(out, zxv_to_string(zxv_get(pair, zxv_number(0))),
-            zxv_to_string(zxv_get(pair, zxv_number(1))));
-  }
-  return out;
-}
-
-static zx_value resp_json(zx_value self, zx_value args) {
-  (void)args;
-  zx_value parsed = zxv_json_parse_safe(zxv_get(self, zxv_string("text")));
-  if (!zxv_truth(zxv_get(parsed, zxv_string("ok")))) {
-    py_throw("ValueError", "Invalid JSON in response");
-  }
-  return zxv_get(parsed, zxv_string("value"));
-}
-
-static zx_value resp_raise_for_status(zx_value self, zx_value args) {
-  (void)args;
-  int code = (int)zxv_as_number(zxv_get(self, zxv_string("status_code")));
-  if (code >= 400) {
-    py_throw("RuntimeError", "HTTP error status");
-  }
-  return zxv_null();
-}
-
-static zx_value make_response(int status, zx_value url, zx_value headers,
-                              zx_value content, zx_value reason) {
-  zx_value text;
-  if (zxv_is_string(content)) {
-    text = content;
-    size_t len = 0;
-    char *s = py_cstr(content, &len);
-    content = py_make_bytes((const uint8_t *)s, len);
-    free(s);
-  } else if (py_is_bytes(content)) {
-    size_t len = 0;
-    uint8_t *b = py_bytes_data(content, &len);
-    text = py_str_n((const char *)b, len);
-    free(b);
+  if (zx_truth(c) || zx_truth(cn)) {
+    v = version(zx_truth(c) ? c : cn, 0);
+    major = zx_number(zx_get(v, 0));
+    if (zx_truth(c)
+            ? (major < 3 || major >= 6 ||
+               (major == 3 && zx_equal(zx_get(v, 1), 0) && zx_number(zx_get(v, 2)) < 2))
+            : (major < 2 || major >= 4)) {
+      py_throw("AssertionError", "Unsupported charset detector");
+    }
   } else {
-    content = py_make_bytes((const uint8_t *)"", 0);
-    text = __zxv_empty_string();
+    zxv_print(zx("RequestsDependencyWarning: Unable to find acceptable character "
+                 "detection dependency"));
   }
-  zx_value obj =
-      zxv_record("status_code", zxv_number((double)status), "ok",
-                 zxv_boolean(status >= 200 && status < 400), "url", url, "headers",
-                 normalize_headers(headers), "content", content, "text", text, "reason",
-                 py_absent(reason) ? zxv_string(status == 200 ? "OK" : "") : reason,
-                 "encoding", zxv_string("utf-8"));
-  zxv_set(obj, zxv_string("json"), zxv_bind(resp_json, obj));
-  zxv_set(obj, zxv_string("raise_for_status"), zxv_bind(resp_raise_for_status, obj));
-  return obj;
+  return zx_null();
 }
 
-static zx_value response_ctor(zx_value ctx, zx_value args) {
-  (void)ctx;
-  zx_value kw;
-  size_t n = py_split_args(args, &kw);
-  int status =
-      (int)zxv_as_number(py_arg(args, n, 0, kw, "status_code", zxv_number(200)));
-  zx_value url = py_arg(args, n, 1, kw, "url", __zxv_empty_string());
-  zx_value headers = py_arg(args, n, 2, kw, "headers", zxv_object());
-  zx_value content = py_arg(args, n, 3, kw, "content", __zxv_empty_string());
-  zx_value reason = py_arg(args, n, 4, kw, "reason", zxv_string("OK"));
-  return make_response(status, url, headers, content, reason);
-}
-
-static zx_value build_prepared(zx_value method, zx_value url, zx_value params,
-                               zx_value headers, zx_value data, zx_value json_val) {
-  zx_value full_url = append_params(url, params);
-  zx_value hdrs = normalize_headers(headers);
-  zx_value body = zxv_null();
-  if (!py_absent(json_val)) {
-    body = zxv_json_stringify(json_val);
-    if (py_absent(zxv_get(hdrs, zxv_string("Content-Type")))) {
-      zxv_set(hdrs, zxv_string("Content-Type"), zxv_string("application/json"));
-    }
-  } else if (!py_absent(data)) {
-    body = zxv_is_string(data) || py_is_bytes(data)
-               ? data
-               : append_params(__zxv_empty_string(), data);
-    if (zxv_is_string(body) && zxv_length(body) > 0 && zxv_char_code(body, 0) == '?') {
-      body = zxv_method1(body, "slice", zxv_number(1));
-    }
-  }
-  char *m = py_cstr(method, NULL);
-  for (char *c = m; *c; c++) {
-    if (*c >= 'a' && *c <= 'z') {
-      *c = (char)(*c - 32);
-    }
-  }
-  zx_value prep = zxv_record("method", zxv_string(m), "url", full_url, "headers", hdrs,
-                             "body", body);
-  free(m);
-  return prep;
-}
-
-static zx_value req_prepare(zx_value self, zx_value args) {
+static Value certs_where(Value ctx, Value args) {
   (void)args;
-  return build_prepared(
-      zxv_get(self, zxv_string("method")), zxv_get(self, zxv_string("url")),
-      zxv_get(self, zxv_string("params")), zxv_get(self, zxv_string("headers")),
-      zxv_get(self, zxv_string("data")), zxv_get(self, zxv_string("json")));
-}
-
-static zx_value request_ctor(zx_value ctx, zx_value args) {
-  (void)ctx;
-  zx_value kw;
-  size_t n = py_split_args(args, &kw);
-  zx_value method = py_arg(args, n, 0, kw, "method", zxv_string("GET"));
-  zx_value url = py_arg(args, n, 1, kw, "url", __zxv_empty_string());
-  zx_value headers = py_arg(args, n, 2, kw, "headers", zxv_object());
-  zx_value data = py_arg(args, n, 3, kw, "data", zxv_null());
-  zx_value params = py_arg(args, n, 4, kw, "params", zxv_null());
-  zx_value json_val = py_arg(args, n, 5, kw, "json", zxv_null());
-  zx_value obj =
-      zxv_record("method", method, "url", url, "headers", normalize_headers(headers),
-                 "data", data, "params", params, "json", json_val);
-  zxv_set(obj, zxv_string("prepare"), zxv_bind(req_prepare, obj));
-  return obj;
-}
-
-static zx_value req_dispatch(zx_value default_method, zx_value args) {
-  zx_value kw;
-  size_t n = py_split_args(args, &kw);
-  zx_value method = default_method;
-  size_t url_idx = 0;
-  if (py_absent(method)) {
-    method = py_require_arg(args, n, 0, kw, "method");
-    url_idx = 1;
+  Value path = zx_call(ctx);
+  if (py_absent(path)) {
+    py_throw("OSError", "The HTTP host has no file-backed CA bundle");
   }
-  zx_value url = py_require_arg(args, n, url_idx, kw, "url");
-  zx_value params = py_arg(args, n, url_idx + 1, kw, "params", zxv_null());
-  zx_value headers = py_arg(args, n, url_idx + 2, kw, "headers", zxv_null());
-  zx_value data = py_arg(args, n, url_idx + 3, kw, "data", zxv_null());
-  zx_value json_val = py_arg(args, n, url_idx + 4, kw, "json", zxv_null());
-  zx_value prep = build_prepared(method, url, params, headers, data, json_val);
-  zx_value svc = zxv_service("http");
-  if (!py_absent(svc) &&
-      zxv_equal(zxv_typeof(zxv_get(svc, zxv_string("send"))), zxv_string("function"))) {
-    zx_value raw = zxv_method1(svc, "send", prep);
-    if (!py_absent(raw) && !py_absent(zxv_get(raw, zxv_string("status")))) {
-      return make_response((int)zxv_as_number(zxv_get(raw, zxv_string("status"))),
-                           zxv_get(prep, zxv_string("url")),
-                           zxv_get(raw, zxv_string("headers")),
-                           zxv_get(raw, zxv_string("body")), zxv_string("OK"));
+  return path;
+}
+
+static Value null_handler(Value ctx, Value args) {
+  (void)ctx;
+  return zx_props("level", py_arg(args, zx_length(args), 0, zx_null(), NULL, zx(0)),
+                  "filters", zx_array(), "name", zx_null());
+}
+
+static Value log_level(Value ctx, Value args) {
+  (void)ctx;
+  Value level = zx_get(args, 0);
+  const char *names[] = {"NOTSET", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"};
+  for (int i = 0; i < 6; i++) {
+    if (zx_equal(level, i * 10)) {
+      return zx(names[i]);
+    }
+    if (zx_equal(level, names[i])) {
+      return zx(i * 10);
     }
   }
-  py_throw("RuntimeError", "no http transport provider registered");
+  return zx_join("Level ", level);
 }
 
-static zx_value session_request(zx_value self, zx_value args) {
-  zx_value kw;
-  size_t n = py_split_args(args, &kw);
-  zx_value merged = zxv_object();
-  zx_value sh = zxv_get(self, zxv_string("headers"));
-  zx_value sk = zxv_keys(sh);
-  for (size_t i = 0; i < (size_t)zxv_length(sk); i++) {
-    zx_value k = zxv_get(sk, zxv_number((double)i));
-    zxv_set(merged, k, zxv_get(sh, k));
-  }
-  zx_value kh = py_arg(args, n, 2, kw, "headers", zxv_null());
-  if (!py_absent(kh)) {
-    zx_value entries = py_map_entries(kh);
-    for (size_t i = 0; i < (size_t)zxv_length(entries); i++) {
-      zx_value pair = zxv_get(entries, zxv_number((double)i));
-      zxv_set(merged, zxv_get(pair, zxv_number(0)), zxv_get(pair, zxv_number(1)));
-    }
-  }
-  zx_value next_args = zxv_array();
-  for (size_t i = 0; i < n; i++) {
-    zxv_set(next_args, zxv_number((double)i), zxv_get(args, zxv_number((double)i)));
-  }
-  zx_value next_kw = py_absent(kw) ? zxv_object() : kw;
-  zxv_set(next_kw, zxv_string("headers"), merged);
-  zxv_set(next_args, zxv_number((double)n), zxv_record("$keywords", next_kw));
-  return req_dispatch(zxv_undefined(), next_args);
-}
-
-static zx_value session_close(zx_value self, zx_value args) {
-  (void)self;
-  (void)args;
-  return zxv_null();
-}
-
-static zx_value session_ctor(zx_value ctx, zx_value args) {
+static Value warning_message(Value ctx, Value args) {
   (void)ctx;
-  (void)args;
-  zx_value obj = zxv_record("headers", zxv_object(), "params", zxv_object());
-  zxv_set(obj, zxv_string("request"), zxv_bind(session_request, obj));
-  zxv_set(obj, zxv_string("close"), zxv_bind(session_close, obj));
-  return obj;
+  return zx_props("message", zx_get(args, 0), "category", zx_get(args, 1), "filename",
+                  zx_get(args, 2), "lineno", zx_get(args, 3), "file", zx_get(args, 4),
+                  "line", zx_get(args, 5), "source", zx_get(args, 6));
+}
+
+static Value parse_url(Value ctx, Value args) {
+  (void)ctx;
+  Value u = zx_call(split_url, zx_get(args, 0)), path = zx_get(u, 2),
+        query = zx_get(u, 3);
+  return zx_props(
+      "scheme", zx_get(u, 0), "netloc", zx_get(u, 1), "path", path, "query", query,
+      "fragment", zx_get(u, 4), "request_uri",
+      zx_join(zx_length(path) ? path : zx("/"), zx_length(query) ? "?" : "", query));
 }
 
 static void zx_module_init(void) {
+  split_url = zx_import("../python-urllib/urllib_parse.c", "urlsplit");
+  join_url = zx_import("../python-urllib/urllib_parse.c", "urljoin");
+  quote_url = zx_import("../python-urllib/urllib_parse.c", "quote");
+  urlencode = zx_import("../python-urllib/urllib_parse.c", "urlencode");
+  quote_json = zx_import("../python/json_strings.c", "encode_basestring_ascii");
+  encode = zx_import("../text/utf8.c", "encodeUtf8");
+  decode = zx_import("../text/utf8.c", "decodeUtf8");
+  byte_count = zx_import("../text/utf8.c", "byteLength");
+  execute = zx_import("../http/client.c", "http_execute");
+  zxv_export("Request", zxv_bind(request_ctor, zx_null()), "(...args: any[]) => any");
+  zxv_export("PreparedRequest", zxv_bind(prepared_ctor, zx_null()), "() => any");
+  zxv_export("Response", zxv_bind(response_ctor, zx_null()), "(...args: any[]) => any");
   zx_value codes = zxv_record(
       "ok", zxv_number(200), "created", zxv_number(201), "accepted", zxv_number(202),
       "no_content", zxv_number(204), "moved_permanently", zxv_number(301), "found",
@@ -253,25 +148,144 @@ static void zx_module_init(void) {
       "unauthorized", zxv_number(401), "forbidden", zxv_number(403), "not_found",
       zxv_number(404), "internal_server_error", zxv_number(500));
   zxv_export("codes", codes, "Record<string, number>");
-  zxv_export("Request", zxv_bind(request_ctor, zxv_undefined()),
+  zxv_export("Session", zxv_bind(session_ctor, zx_null()), "() => any");
+  zxv_export("session", zxv_bind(session_ctor, zx_null()), "() => any");
+  Value api = zx_object();
+  zx_set(api, "request", zxv_bind(dispatch, zx_list(zx_null(), zx_null())));
+  zxv_export("request", zx_get(api, "request"), "(...args: any[]) => any");
+  zx_set(api, "get", zxv_bind(dispatch, zx_list(zx_null(), "GET")));
+  zxv_export("get", zx_get(api, "get"), "(...args: any[]) => any");
+  zx_set(api, "head", zxv_bind(dispatch, zx_list(zx_null(), "HEAD")));
+  zxv_export("head", zx_get(api, "head"), "(...args: any[]) => any");
+  zx_set(api, "post", zxv_bind(dispatch, zx_list(zx_null(), "POST")));
+  zxv_export("post", zx_get(api, "post"), "(...args: any[]) => any");
+  zx_set(api, "put", zxv_bind(dispatch, zx_list(zx_null(), "PUT")));
+  zxv_export("put", zx_get(api, "put"), "(...args: any[]) => any");
+  zx_set(api, "patch", zxv_bind(dispatch, zx_list(zx_null(), "PATCH")));
+  zxv_export("patch", zx_get(api, "patch"), "(...args: any[]) => any");
+  zx_set(api, "delete", zxv_bind(dispatch, zx_list(zx_null(), "DELETE")));
+  zxv_export("delete", zx_get(api, "delete"), "(...args: any[]) => any");
+  zx_set(api, "options", zxv_bind(dispatch, zx_list(zx_null(), "OPTIONS")));
+  zxv_export("options", zx_get(api, "options"), "(...args: any[]) => any");
+  zxv_export("api", api, "any");
+  Value exceptions = zx_object();
+  zx_set(exceptions, "ConnectTimeout", zxv_bind(exception, zx("ConnectTimeout")));
+  zxv_export("ConnectTimeout", zx_get(exceptions, "ConnectTimeout"),
              "(...args: any[]) => any");
-  zxv_export("Response", zxv_bind(response_ctor, zxv_undefined()),
+  zx_set(exceptions, "ConnectionError", zxv_bind(exception, zx("ConnectionError")));
+  zxv_export("ConnectionError", zx_get(exceptions, "ConnectionError"),
              "(...args: any[]) => any");
-  zxv_export("Session", zxv_bind(session_ctor, zxv_undefined()), "() => any");
-  zxv_export("request", zxv_bind(req_dispatch, zxv_undefined()),
-             "(method: string, url: string, options?: any) => any");
-  zxv_export("get", zxv_bind(req_dispatch, zxv_string("GET")),
-             "(url: string, options?: any) => any");
-  zxv_export("post", zxv_bind(req_dispatch, zxv_string("POST")),
-             "(url: string, options?: any) => any");
-  zxv_export("put", zxv_bind(req_dispatch, zxv_string("PUT")),
-             "(url: string, options?: any) => any");
-  zxv_export("delete", zxv_bind(req_dispatch, zxv_string("DELETE")),
-             "(url: string, options?: any) => any");
-  zxv_export("head", zxv_bind(req_dispatch, zxv_string("HEAD")),
-             "(url: string, options?: any) => any");
-  zxv_export("patch", zxv_bind(req_dispatch, zxv_string("PATCH")),
-             "(url: string, options?: any) => any");
-  zxv_export("options", zxv_bind(req_dispatch, zxv_string("OPTIONS")),
-             "(url: string, options?: any) => any");
+  zx_set(exceptions, "DependencyWarning", zxv_bind(exception, zx("DependencyWarning")));
+  zxv_export("DependencyWarning", zx_get(exceptions, "DependencyWarning"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "FileModeWarning", zxv_bind(exception, zx("FileModeWarning")));
+  zxv_export("FileModeWarning", zx_get(exceptions, "FileModeWarning"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "HTTPError", zxv_bind(exception, zx("HTTPError")));
+  zxv_export("HTTPError", zx_get(exceptions, "HTTPError"), "(...args: any[]) => any");
+  zx_set(exceptions, "JSONDecodeError", zxv_bind(exception, zx("JSONDecodeError")));
+  zxv_export("JSONDecodeError", zx_get(exceptions, "JSONDecodeError"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "ReadTimeout", zxv_bind(exception, zx("ReadTimeout")));
+  zxv_export("ReadTimeout", zx_get(exceptions, "ReadTimeout"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "RequestException", zxv_bind(exception, zx("RequestException")));
+  zxv_export("RequestException", zx_get(exceptions, "RequestException"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "RequestsDependencyWarning",
+         zxv_bind(exception, zx("RequestsDependencyWarning")));
+  zxv_export("RequestsDependencyWarning",
+             zx_get(exceptions, "RequestsDependencyWarning"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "Timeout", zxv_bind(exception, zx("Timeout")));
+  zxv_export("Timeout", zx_get(exceptions, "Timeout"), "(...args: any[]) => any");
+  zx_set(exceptions, "TooManyRedirects", zxv_bind(exception, zx("TooManyRedirects")));
+  zxv_export("TooManyRedirects", zx_get(exceptions, "TooManyRedirects"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "URLRequired", zxv_bind(exception, zx("URLRequired")));
+  zxv_export("URLRequired", zx_get(exceptions, "URLRequired"),
+             "(...args: any[]) => any");
+  zx_set(exceptions, "InvalidURL", zxv_bind(exception, zx("InvalidURL")));
+  zx_set(exceptions, "InvalidHeader", zxv_bind(exception, zx("InvalidHeader")));
+  zx_set(exceptions, "MissingSchema", zxv_bind(exception, zx("MissingSchema")));
+  zx_set(exceptions, "InvalidSchema", zxv_bind(exception, zx("InvalidSchema")));
+  zx_set(exceptions, "SSLError", zxv_bind(exception, zx("SSLError")));
+  zx_set(exceptions, "ProxyError", zxv_bind(exception, zx("ProxyError")));
+  Value types = zx_import("../python/exceptions.c", "types");
+  Value names = zxv_keys(exceptions);
+  for (size_t i = 0; i < zx_length(names); i++) {
+    Value name = zx_get(names, i), cls = zx_get(exceptions, name);
+    zx_set(cls, "kind", name);
+    zx_set(cls, "__name__", name);
+    Value base = zx_get(exceptions, "RequestException");
+    if (zx_equal(name, "RequestException")) {
+      base = zx_get(types, "OSError");
+    } else if (zx_equal(name, "ReadTimeout")) {
+      base = zx_get(exceptions, "Timeout");
+    } else if (zx_equal(name, "ConnectTimeout") || zx_equal(name, "SSLError") ||
+               zx_equal(name, "ProxyError")) {
+      base = zx_get(exceptions, "ConnectionError");
+    } else if (zx_truth(zx_method(name, "endsWith", "Warning"))) {
+      base = zx_get(types, "Warning");
+    }
+    zx_set(cls, "__base__", base);
+  }
+  zxv_export("exceptions", exceptions, "any");
+  zxv_export(
+      "check_compatibility", zxv_bind(compatibility, zx_null()),
+      "(urllib3: string, chardet: string | null, normalizer: string | null) => null");
+  zxv_export("NullHandler", zxv_bind(null_handler, zx_null()),
+             "(...args: any[]) => any");
+  zxv_export("logging",
+             zx_props("getLevelName", zxv_bind(log_level, zx_null()), "NullHandler",
+                      zxv_bind(null_handler, zx_null()), "DEBUG", 10, "INFO", 20,
+                      "WARNING", 30, "ERROR", 40, "CRITICAL", 50),
+             "any");
+  zxv_export("warnings",
+             zx_props("WarningMessage", zxv_bind(warning_message, zx_null())), "any");
+  zxv_export("models",
+             zx_props("Request", zxv_bind(request_ctor, zx_null()), "Response",
+                      zxv_bind(response_ctor, zx_null()), "PreparedRequest",
+                      zxv_bind(prepared_ctor, zx_null()), "DEFAULT_REDIRECT_LIMIT", 30),
+             "any");
+  zxv_export("sessions",
+             zx_props("Session", zxv_bind(session_ctor, zx_null()), "session",
+                      zxv_bind(session_ctor, zx_null())),
+             "any");
+  zxv_export("adapters",
+             zx_props("HTTPAdapter", zxv_bind(adapter_ctor, zx_null()),
+                      "DEFAULT_POOLSIZE", 10),
+             "any");
+  zxv_export("auth", zx_props("HTTPBasicAuth", zxv_bind(auth_ctor, zx_null())), "any");
+  zxv_export("compat",
+             zx_props("urljoin", join_url, "urlsplit", split_url, "urlencode",
+                      urlencode, "quote", quote_url),
+             "any");
+  zxv_export("certs",
+             zx_props("where", zxv_bind(certs_where, zx_import("../http/client.c",
+                                                               "http_ca_bundle"))),
+             "any");
+  zxv_export("cookies",
+             zx_props("cookiejar_from_dict", zxv_bind(dict_ctor, zx_bool(0)),
+                      "RequestsCookieJar", zxv_bind(dict_ctor, zx_bool(0))),
+             "any");
+  zxv_export("structures",
+             zx_props("CaseInsensitiveDict", zxv_bind(dict_ctor, zx_bool(1))), "any");
+  zxv_export("utils", zx_props("default_headers", zxv_bind(default_headers, zx_null())),
+             "any");
+  zxv_export("hooks",
+             zx_props("default_hooks", zxv_bind(default_hooks, zx_null()), "HOOKS",
+                      zx_list("response")),
+             "any");
+  zxv_export("ssl", zx_props("CERT_NONE", 0, "CERT_OPTIONAL", 1, "CERT_REQUIRED", 2),
+             "any");
+  zxv_export("status_codes", zx_props("codes", codes), "any");
+  /* Public version constants of the pinned Requests reference environment.
+     These describe API compatibility, not host dependencies. */
+  Value urllib3 = zx_props("__version__", "2.3.0", "util",
+                           zx_props("parse_url", zxv_bind(parse_url, zx_null())));
+  zxv_export("urllib3", urllib3, "any");
+  zxv_export("packages", zx_props("urllib3", urllib3), "any");
+  zxv_export("chardet_version", zx("5.2.0"), "string");
+  zxv_export("charset_normalizer_version", zx("3.4.2"), "string");
 }
