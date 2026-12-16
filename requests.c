@@ -2,8 +2,9 @@
 #include "../bytes/ziran_bytes.h"
 #include "../bytes/encoding.h"
 #include "../bytes/unicode.h"
-#include "../json/scan.h"
+#include "../json/reader.h"
 #include "../python/py_common.h"
+#include "../python/py_json_error.h"
 
 static Value request_exception_types;
 static Value exception(Value kind, Value args);
@@ -36,24 +37,12 @@ static Value exception(Value kind, Value args) {
   zx_set(out, "response", response);
   zx_set(out, "request", opt(kw, "request", opt(response, "request", zx_null())));
   if (zx_equal(kind, "JSONDecodeError") && n == 3) {
-    Value doc = zx_get(args, 1), pos = zx_get(args, 2), chars = py_to_array(doc);
-    int line = 1, col = 1;
-    for (size_t i = 0; i < zx_number(pos) && i < zx_length(chars); i++) {
-      if (zx_equal(zx_get(chars, i), "\n")) {
-        line++;
-        col = 1;
-      } else {
-        col++;
-      }
+    Value fields = py_json_error(message, zx_get(args, 1), zx_get(args, 2));
+    Value keys = zxv_keys(fields);
+    for (size_t i = 0; i < zx_length(keys); i++) {
+      Value key = zx_get(keys, i);
+      zx_set(out, key, zx_get(fields, key));
     }
-    zx_set(out, "msg", message);
-    zx_set(out, "doc", doc);
-    zx_set(out, "pos", pos);
-    zx_set(out, "lineno", line);
-    zx_set(out, "colno", col);
-    message = zx_join(message, ": line ", line, " column ", col, " (char ", pos, ")");
-    zx_set(out, "message", message);
-    zx_set(out, "args", py_tuple_from_array(zx_list(message)));
   }
   return out;
 }

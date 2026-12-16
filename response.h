@@ -83,71 +83,137 @@ static Value resp_json_document(Value self) {
   return zx_get(self, "text");
 }
 
-static Value resp_json(Value self, Value args) {
-  (void)args;
-  Value doc = resp_json_document(self);
-  ZxJsonDiagnostic diagnostic = zx_json_scan(doc);
+static void resp_json_error(Value doc, ZxJsonDiagnostic diagnostic) {
   if (diagnostic.code != ZX_JSON_OK) {
-    const char *message = "Expecting value";
-    switch (diagnostic.code) {
-    case ZX_JSON_KEY:
-      message = "Expecting property name enclosed in double quotes";
-      break;
-    case ZX_JSON_COLON:
-      message = "Expecting ':' delimiter";
-      break;
-    case ZX_JSON_COMMA:
-      message = "Expecting ',' delimiter";
-      break;
-    case ZX_JSON_TRAILING_OBJECT_COMMA:
-      message = "Illegal trailing comma before end of object";
-      break;
-    case ZX_JSON_TRAILING_ARRAY_COMMA:
-      message = "Illegal trailing comma before end of array";
-      break;
-    case ZX_JSON_EXTRA:
-      message = "Extra data";
-      break;
-    case ZX_JSON_STRING_END:
-      message = "Unterminated string starting at";
-      break;
-    case ZX_JSON_CONTROL:
-      message = "Invalid control character at";
-      break;
-    case ZX_JSON_ESCAPE:
-      message = "Invalid \\escape";
-      break;
-    case ZX_JSON_UNICODE_ESCAPE:
-      message = "Invalid \\uXXXX escape";
-      break;
-    case ZX_JSON_DEPTH:
-      py_throw("RecursionError", "JSON nesting exceeds the portable decoder limit");
-      break;
-    default:
-      break;
+    Value error = py_json_diagnostic(doc, diagnostic);
+    zxv_throw(exception(zx("JSONDecodeError"),
+                        zx_list(zx_get(error, "msg"), doc, zx_get(error, "pos"))));
+  }
+}
+
+static Value json_callback(Value function, Value arguments) {
+  if (zx_equal(zxv_typeof(function), "function")) {
+    return zxv_call(function, arguments);
+  }
+  Value method = zx_get(function, "__call__");
+  if (zx_equal(zxv_typeof(method), "function")) {
+    return zxv_call(method, arguments);
+  }
+  py_throw_val("TypeError",
+               zx_join("'", py_type_name(function), "' object is not callable"));
+  return zx_undefined();
+}
+
+static Value json_number(Value kw, Value args) {
+  Value raw = zx_get(args, 0);
+  int integer = zx_truth(zx_get(args, 1));
+  Value callback = opt(kw, integer ? "parse_int" : "parse_float", zx_null());
+  if (!py_absent(callback)) {
+    return json_callback(callback, zx_list(raw));
+  }
+  double number = zx_number(raw);
+  return zx(integer && number == 0 ? 0 : number);
+}
+
+static Value json_constant(Value kw, Value args) {
+  Value name = zx_get(args, 0), callback = opt(kw, "parse_constant", zx_null());
+  if (!py_absent(callback)) {
+    return json_callback(callback, zx_list(name));
+  }
+  return zx(zx_equal(name, "NaN")        ? NAN
+            : zx_equal(name, "Infinity") ? INFINITY
+                                         : -INFINITY);
+}
+
+static Value json_object(Value kw, Value args) {
+  Value pairs = zx_get(args, 0), hook = opt(kw, "object_pairs_hook", zx_null());
+  if (!py_absent(hook)) {
+    for (size_t i = 0; i < zx_length(pairs); i++) {
+      py_tuple_from_array(zx_get(pairs, i));
     }
-    if (diagnostic.offset == 0 && zx_length(doc) && zx_char_code(doc, 0) == 65279) {
-      message = "Unexpected UTF-8 BOM (decode using utf-8-sig)";
-    }
-    /* Grammar offsets use UTF-16 units; the public Python exception uses
-     * codepoints, counting an astral surrogate pair as one character. */
-    size_t pos = 0;
-    for (size_t at = 0; at < diagnostic.offset; at++, pos++) {
-      double c = zx_char_code(doc, at);
-      if (c >= 55296 && c <= 56319 && at + 1 < diagnostic.offset) {
-        double next = zx_char_code(doc, at + 1);
-        if (next >= 56320 && next <= 57343) {
-          at++;
-        }
+    return json_callback(hook, zx_list(pairs));
+  }
+  Value object = zxv_new_map(pairs);
+  hook = opt(kw, "object_hook", zx_null());
+  return py_absent(hook) ? object : json_callback(hook, zx_list(object));
+}
+
+static Value resp_json_decode(Value context, Value args) {
+  (void)args;
+  Value doc = zx_get(context, 0), kw = zx_get(context, 1);
+  if (zx_length(doc) && zx_char_code(doc, 0) == 65279) {
+    resp_json_error(doc, zx_json_scan_error(ZX_JSON_VALUE, 0));
+  }
+  Value cls = opt(kw, "cls", zx_null());
+  if (!py_absent(cls)) {
+    Value options = zx_object(), keys = zxv_keys(kw);
+    for (size_t i = 0; i < zx_length(keys); i++) {
+      Value key = zx_get(keys, i);
+      if (!zx_equal(key, "cls")) {
+        zx_set(options, key, zx_get(kw, key));
       }
     }
-    zxv_throw(exception(zx("JSONDecodeError"), zx_list(zx(message), doc, pos)));
+    Value decoder = json_callback(cls, zx_list(zx_props("$keywords", options)));
+    return json_callback(zx_get(decoder, "decode"), zx_list(doc));
   }
-  Value parsed = zxv_json_parse_safe(doc);
-  if (!zx_truth(zx_get(parsed, "ok"))) {
-    py_throw("JSONDecodeError", "Invalid JSON in response");
+  Value keys = py_absent(kw) ? zx_array() : zxv_keys(kw);
+  for (size_t i = 0; i < zx_length(keys); i++) {
+    Value key = zx_get(keys, i);
+    if (!zx_equal(key, "cls") && !zx_equal(key, "object_hook") &&
+        !zx_equal(key, "object_pairs_hook") && !zx_equal(key, "parse_int") &&
+        !zx_equal(key, "parse_float") && !zx_equal(key, "parse_constant") &&
+        !zx_equal(key, "strict")) {
+      py_throw_val("TypeError", zx_join("JSONDecoder.__init__() got an unexpected "
+                                        "keyword argument '",
+                                        key, "'"));
+    }
   }
-  return zx_get(parsed, "value");
+  Value numeric = zx_object();
+  const char *names[] = {"parse_float", "parse_int", "parse_constant"};
+  for (int i = 0; i < 3; i++) {
+    Value callback = opt(kw, names[i], zx_null());
+    zx_set(numeric, names[i], py_truth(callback) ? callback : zx_null());
+  }
+  ZxJsonReadOptions options = zx_json_read_defaults();
+  options.allow_controls =
+      !py_truth(zx_truth(zx_method(keys, "includes", "strict")) ? zx_get(kw, "strict")
+                                                                : zx_bool(1));
+  options.on_number = zxv_bind(json_number, numeric);
+  options.literal_names = zx_list(zx("NaN"), zx("Infinity"), zx("-Infinity"));
+  options.on_literal = zxv_bind(json_constant, numeric);
+  if (!py_absent(opt(kw, "object_hook", zx_null())) ||
+      !py_absent(opt(kw, "object_pairs_hook", zx_null()))) {
+    options.on_object = zxv_bind(json_object, kw);
+  }
+  ZxJsonRead result = zx_json_read(doc, &options);
+  resp_json_error(doc, result.diagnostic);
+  return result.value;
+}
+
+static Value resp_json(Value self, Value args) {
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  if (!py_absent(kw) && zx_truth(zx_method(zxv_keys(kw), "includes", "self"))) {
+    py_throw("TypeError", "Response.json() got multiple values for argument 'self'");
+  }
+  if (n) {
+    py_throw_val("TypeError", zx_join("Response.json() takes 1 positional argument "
+                                      "but ",
+                                      n + 1, " were given"));
+  }
+  Value doc = resp_json_document(self);
+  Value result = zxv_protect(zxv_bind(resp_json_decode, zx_list(doc, kw)));
+  if (zx_truth(zx_get(result, 0))) {
+    return zx_get(result, 1);
+  }
+  Value error = zx_get(result, 1);
+  if (zx_equal(zx_get(error, "kind"), "JSONDecodeError")) {
+    zxv_throw(exception(
+        zx("JSONDecodeError"),
+        zx_list(zx_get(error, "msg"), zx_get(error, "doc"), zx_get(error, "pos"))));
+  }
+  zxv_throw(error);
+  return zx_undefined();
 }
 
 static Value resp_raise(Value self, Value args) {
