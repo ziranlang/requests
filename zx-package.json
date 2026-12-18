@@ -6,7 +6,7 @@
   "dependencies": {
     "ziran/bytes": "042efe245f77772e3144b03caa6cc856249d5273",
     "ziran/python": "e4326208a6d166bf05482bc1eae2612ab5f0317a",
-    "ziran/http": "071d760a832cd713ff45a1581346a37b1da827bb",
+    "ziran/http": "28a00532bccc75ee9a1a73ceb60b58d1b7073b33",
     "ziran/json": "45aaf24e8b971d2947ad9e93923dbc17542862cb",
     "ziran/python-urllib": "61f8b1f8d8b52b830ada1957451dc66409c80098",
     "ziran/text": "f7aa819419c212d5e235534a2f1b7d4563c72bff"
