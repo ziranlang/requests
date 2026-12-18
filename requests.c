@@ -156,69 +156,59 @@ static void zx_module_init(void) {
   execute = zx_import("ziran/http/client.c", "http_execute_binary");
   encode_hex = zx_import("ziran/bytes/bytes.c", "zx_bytes_encode_hex");
   decode_hex = zx_import("ziran/bytes/bytes.c", "zx_bytes_decode_hex");
-  zxv_export("Request", zxv_bind(request_ctor, zx_null()), "(...args: any[]) => any");
-  zxv_export("PreparedRequest", zxv_bind(prepared_ctor, zx_null()), "() => any");
-  zxv_export("Response", zxv_bind(response_ctor, zx_null()), "(...args: any[]) => any");
+  zxv_export("Request", zxv_bind(request_ctor, zx_null()));
+  zxv_export("PreparedRequest", zxv_bind(prepared_ctor, zx_null()));
+  zxv_export("Response", zxv_bind(response_ctor, zx_null()));
   zx_value codes = status_codes();
-  zxv_export("codes", codes, "Record<string, number>");
-  zxv_export("Session", zxv_bind(session_ctor, zx_null()), "() => any");
-  zxv_export("session", zxv_bind(session_ctor, zx_null()), "() => any");
+  zxv_export("codes", codes);
+  zxv_export("Session", zxv_bind(session_ctor, zx_null()));
+  zxv_export("session", zxv_bind(session_ctor, zx_null()));
   Value api = zx_object();
   zx_set(api, "request", zxv_bind(dispatch, zx_list(zx_null(), zx_null())));
-  zxv_export("request", zx_get(api, "request"), "(...args: any[]) => any");
+  zxv_export("request", zx_get(api, "request"));
   zx_set(api, "get", zxv_bind(dispatch, zx_list(zx_null(), "GET")));
-  zxv_export("get", zx_get(api, "get"), "(...args: any[]) => any");
+  zxv_export("get", zx_get(api, "get"));
   zx_set(api, "head", zxv_bind(dispatch, zx_list(zx_null(), "HEAD")));
-  zxv_export("head", zx_get(api, "head"), "(...args: any[]) => any");
+  zxv_export("head", zx_get(api, "head"));
   zx_set(api, "post", zxv_bind(dispatch, zx_list(zx_null(), "POST")));
-  zxv_export("post", zx_get(api, "post"), "(...args: any[]) => any");
+  zxv_export("post", zx_get(api, "post"));
   zx_set(api, "put", zxv_bind(dispatch, zx_list(zx_null(), "PUT")));
-  zxv_export("put", zx_get(api, "put"), "(...args: any[]) => any");
+  zxv_export("put", zx_get(api, "put"));
   zx_set(api, "patch", zxv_bind(dispatch, zx_list(zx_null(), "PATCH")));
-  zxv_export("patch", zx_get(api, "patch"), "(...args: any[]) => any");
+  zxv_export("patch", zx_get(api, "patch"));
   zx_set(api, "delete", zxv_bind(dispatch, zx_list(zx_null(), "DELETE")));
-  zxv_export("delete", zx_get(api, "delete"), "(...args: any[]) => any");
+  zxv_export("delete", zx_get(api, "delete"));
   zx_set(api, "options", zxv_bind(dispatch, zx_list(zx_null(), "OPTIONS")));
-  zxv_export("options", zx_get(api, "options"), "(...args: any[]) => any");
-  zxv_export("api", api, "any");
+  zxv_export("options", zx_get(api, "options"));
+  zxv_export("api", api);
   Value exceptions = zx_object();
   request_exception_types = exceptions;
   zx_set(exceptions, "ConnectTimeout", zxv_bind(exception, zx("ConnectTimeout")));
-  zxv_export("ConnectTimeout", zx_get(exceptions, "ConnectTimeout"),
-             "(...args: any[]) => any");
+  zxv_export("ConnectTimeout", zx_get(exceptions, "ConnectTimeout"));
   zx_set(exceptions, "ConnectionError", zxv_bind(exception, zx("ConnectionError")));
-  zxv_export("ConnectionError", zx_get(exceptions, "ConnectionError"),
-             "(...args: any[]) => any");
+  zxv_export("ConnectionError", zx_get(exceptions, "ConnectionError"));
   zx_set(exceptions, "DependencyWarning", zxv_bind(exception, zx("DependencyWarning")));
-  zxv_export("DependencyWarning", zx_get(exceptions, "DependencyWarning"),
-             "(...args: any[]) => any");
+  zxv_export("DependencyWarning", zx_get(exceptions, "DependencyWarning"));
   zx_set(exceptions, "FileModeWarning", zxv_bind(exception, zx("FileModeWarning")));
-  zxv_export("FileModeWarning", zx_get(exceptions, "FileModeWarning"),
-             "(...args: any[]) => any");
+  zxv_export("FileModeWarning", zx_get(exceptions, "FileModeWarning"));
   zx_set(exceptions, "HTTPError", zxv_bind(exception, zx("HTTPError")));
-  zxv_export("HTTPError", zx_get(exceptions, "HTTPError"), "(...args: any[]) => any");
+  zxv_export("HTTPError", zx_get(exceptions, "HTTPError"));
   zx_set(exceptions, "JSONDecodeError", zxv_bind(exception, zx("JSONDecodeError")));
-  zxv_export("JSONDecodeError", zx_get(exceptions, "JSONDecodeError"),
-             "(...args: any[]) => any");
+  zxv_export("JSONDecodeError", zx_get(exceptions, "JSONDecodeError"));
   zx_set(exceptions, "ReadTimeout", zxv_bind(exception, zx("ReadTimeout")));
-  zxv_export("ReadTimeout", zx_get(exceptions, "ReadTimeout"),
-             "(...args: any[]) => any");
+  zxv_export("ReadTimeout", zx_get(exceptions, "ReadTimeout"));
   zx_set(exceptions, "RequestException", zxv_bind(exception, zx("RequestException")));
-  zxv_export("RequestException", zx_get(exceptions, "RequestException"),
-             "(...args: any[]) => any");
+  zxv_export("RequestException", zx_get(exceptions, "RequestException"));
   zx_set(exceptions, "RequestsDependencyWarning",
          zxv_bind(exception, zx("RequestsDependencyWarning")));
   zxv_export("RequestsDependencyWarning",
-             zx_get(exceptions, "RequestsDependencyWarning"),
-             "(...args: any[]) => any");
+             zx_get(exceptions, "RequestsDependencyWarning"));
   zx_set(exceptions, "Timeout", zxv_bind(exception, zx("Timeout")));
-  zxv_export("Timeout", zx_get(exceptions, "Timeout"), "(...args: any[]) => any");
+  zxv_export("Timeout", zx_get(exceptions, "Timeout"));
   zx_set(exceptions, "TooManyRedirects", zxv_bind(exception, zx("TooManyRedirects")));
-  zxv_export("TooManyRedirects", zx_get(exceptions, "TooManyRedirects"),
-             "(...args: any[]) => any");
+  zxv_export("TooManyRedirects", zx_get(exceptions, "TooManyRedirects"));
   zx_set(exceptions, "URLRequired", zxv_bind(exception, zx("URLRequired")));
-  zxv_export("URLRequired", zx_get(exceptions, "URLRequired"),
-             "(...args: any[]) => any");
+  zxv_export("URLRequired", zx_get(exceptions, "URLRequired"));
   zx_set(exceptions, "InvalidURL", zxv_bind(exception, zx("InvalidURL")));
   zx_set(exceptions, "InvalidHeader", zxv_bind(exception, zx("InvalidHeader")));
   zx_set(exceptions, "MissingSchema", zxv_bind(exception, zx("MissingSchema")));
@@ -283,65 +273,53 @@ static void zx_module_init(void) {
   }
   zx_set(exceptions, "BaseHTTPError", base_http_error);
   zx_set(exceptions, "CompatJSONDecodeError", zx_get(types, "JSONDecodeError"));
-  zxv_export("exceptions", exceptions, "any");
+  zxv_export("exceptions", exceptions);
   zxv_export(
-      "check_compatibility", zxv_bind(compatibility, zx_null()),
-      "(urllib3: string, chardet: string | null, normalizer: string | null) => null");
-  zxv_export("NullHandler", zxv_bind(null_handler, zx_null()),
-             "(...args: any[]) => any");
+      "check_compatibility", zxv_bind(compatibility, zx_null()));
+  zxv_export("NullHandler", zxv_bind(null_handler, zx_null()));
   zxv_export("logging",
              zx_props("getLevelName", zxv_bind(log_level, zx_null()), "NullHandler",
                       zxv_bind(null_handler, zx_null()), "DEBUG", 10, "INFO", 20,
-                      "WARNING", 30, "ERROR", 40, "CRITICAL", 50),
-             "any");
+                      "WARNING", 30, "ERROR", 40, "CRITICAL", 50));
   zxv_export("warnings",
-             zx_props("WarningMessage", zxv_bind(warning_message, zx_null())), "any");
+             zx_props("WarningMessage", zxv_bind(warning_message, zx_null())));
   zxv_export("models",
              zx_props("Request", zxv_bind(request_ctor, zx_null()), "Response",
                       zxv_bind(response_ctor, zx_null()), "PreparedRequest",
-                      zxv_bind(prepared_ctor, zx_null()), "DEFAULT_REDIRECT_LIMIT", 30),
-             "any");
+                      zxv_bind(prepared_ctor, zx_null()), "DEFAULT_REDIRECT_LIMIT", 30));
   zxv_export("sessions",
              zx_props("Session", zxv_bind(session_ctor, zx_null()), "session",
-                      zxv_bind(session_ctor, zx_null())),
-             "any");
+                      zxv_bind(session_ctor, zx_null())));
   zxv_export("adapters",
              zx_props("HTTPAdapter", zxv_bind(adapter_ctor, zx_null()),
-                      "DEFAULT_POOLSIZE", 10),
-             "any");
-  zxv_export("auth", zx_props("HTTPBasicAuth", zxv_bind(auth_ctor, zx_null())), "any");
+                      "DEFAULT_POOLSIZE", 10));
+  zxv_export("auth", zx_props("HTTPBasicAuth", zxv_bind(auth_ctor, zx_null())));
   zxv_export("compat",
              zx_props("urljoin", join_url, "urlsplit", split_url, "urlencode",
-                      urlencode, "quote", quote_url),
-             "any");
+                      urlencode, "quote", quote_url));
   zxv_export("certs",
              zx_props("where", zxv_bind(certs_where, zx_import("ziran/http/client.c",
-                                                               "http_ca_bundle"))),
-             "any");
+                                                               "http_ca_bundle"))));
   zxv_export("cookies",
              zx_props("cookiejar_from_dict", zxv_bind(dict_ctor, zx_bool(0)),
-                      "RequestsCookieJar", zxv_bind(dict_ctor, zx_bool(0))),
-             "any");
+                      "RequestsCookieJar", zxv_bind(dict_ctor, zx_bool(0))));
   zxv_export("structures",
-             zx_props("CaseInsensitiveDict", zxv_bind(dict_ctor, zx_bool(1))), "any");
+             zx_props("CaseInsensitiveDict", zxv_bind(dict_ctor, zx_bool(1))));
   zxv_export("utils",
              zx_props("default_headers", zxv_bind(default_headers, zx_null()),
-                      "guess_json_utf", zxv_bind(guess_json_utf, zx_null())),
-             "any");
+                      "guess_json_utf", zxv_bind(guess_json_utf, zx_null())));
   zxv_export("hooks",
              zx_props("default_hooks", zxv_bind(default_hooks, zx_null()), "HOOKS",
-                      zx_list("response")),
-             "any");
-  zxv_export("ssl", zx_props("CERT_NONE", 0, "CERT_OPTIONAL", 1, "CERT_REQUIRED", 2),
-             "any");
-  zxv_export("status_codes", zx_props("codes", codes), "any");
+                      zx_list("response")));
+  zxv_export("ssl", zx_props("CERT_NONE", 0, "CERT_OPTIONAL", 1, "CERT_REQUIRED", 2));
+  zxv_export("status_codes", zx_props("codes", codes));
   /* Public version constants of the pinned Requests reference environment.
      These describe API compatibility, not host dependencies. */
   Value urllib3 = zx_props("__version__", "2.3.0", "exceptions",
                            zx_props("HTTPError", base_http_error), "util",
                            zx_props("parse_url", zxv_bind(parse_url, zx_null())));
-  zxv_export("urllib3", urllib3, "any");
-  zxv_export("packages", zx_props("urllib3", urllib3), "any");
-  zxv_export("chardet_version", zx("5.2.0"), "string");
-  zxv_export("charset_normalizer_version", zx("3.4.2"), "string");
+  zxv_export("urllib3", urllib3);
+  zxv_export("packages", zx_props("urllib3", urllib3));
+  zxv_export("chardet_version", zx("5.2.0"));
+  zxv_export("charset_normalizer_version", zx("3.4.2"));
 }
