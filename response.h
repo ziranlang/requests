@@ -517,7 +517,7 @@ static Value response_property(Value context, Value args) {
           }
           zx_method(chunks, "push", zx_get(next, "value"));
         }
-        data = zx_call(zx_import("../bytes/buffer.c", "zx_buffer_concat"), chunks);
+        data = zx_call(zx_import("ziran/bytes/buffer.c", "zx_buffer_concat"), chunks);
       }
       zx_set(self, "_content", data);
     }

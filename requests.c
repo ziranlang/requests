@@ -145,17 +145,17 @@ static Value parse_url(Value ctx, Value args) {
 }
 
 static void zx_module_init(void) {
-  split_url = zx_import("../python-urllib/urllib_parse.c", "urlsplit");
-  join_url = zx_import("../python-urllib/urllib_parse.c", "urljoin");
-  quote_url = zx_import("../python-urllib/urllib_parse.c", "quote");
-  urlencode = zx_import("../python-urllib/urllib_parse.c", "urlencode");
-  quote_json = zx_import("../python/json_strings.c", "encode_basestring_ascii");
-  encode = zx_import("../text/utf8.c", "encodeUtf8");
-  decode = zx_import("../text/utf8.c", "decodeUtf8");
-  byte_count = zx_import("../text/utf8.c", "byteLength");
-  execute = zx_import("../http/client.c", "http_execute_binary");
-  encode_hex = zx_import("../bytes/bytes.c", "zx_bytes_encode_hex");
-  decode_hex = zx_import("../bytes/bytes.c", "zx_bytes_decode_hex");
+  split_url = zx_import("ziran/python-urllib/urllib_parse.c", "urlsplit");
+  join_url = zx_import("ziran/python-urllib/urllib_parse.c", "urljoin");
+  quote_url = zx_import("ziran/python-urllib/urllib_parse.c", "quote");
+  urlencode = zx_import("ziran/python-urllib/urllib_parse.c", "urlencode");
+  quote_json = zx_import("ziran/python/json_strings.c", "encode_basestring_ascii");
+  encode = zx_import("ziran/text/utf8.c", "encodeUtf8");
+  decode = zx_import("ziran/text/utf8.c", "decodeUtf8");
+  byte_count = zx_import("ziran/text/utf8.c", "byteLength");
+  execute = zx_import("ziran/http/client.c", "http_execute_binary");
+  encode_hex = zx_import("ziran/bytes/bytes.c", "zx_bytes_encode_hex");
+  decode_hex = zx_import("ziran/bytes/bytes.c", "zx_bytes_decode_hex");
   zxv_export("Request", zxv_bind(request_ctor, zx_null()), "(...args: any[]) => any");
   zxv_export("PreparedRequest", zxv_bind(prepared_ctor, zx_null()), "() => any");
   zxv_export("Response", zxv_bind(response_ctor, zx_null()), "(...args: any[]) => any");
@@ -233,7 +233,7 @@ static void zx_module_init(void) {
     Value name = zx(extra_exceptions[i]);
     zx_set(exceptions, name, zxv_bind(exception, name));
   }
-  Value types = zx_import("../python/exceptions.c", "types");
+  Value types = zx_import("ziran/python/exceptions.c", "types");
   Value base_http_error = zxv_bind(exception, zx("BaseHTTPError"));
   zx_set(base_http_error, "kind", "BaseHTTPError");
   zx_set(base_http_error, "__name__", "HTTPError");
@@ -315,7 +315,7 @@ static void zx_module_init(void) {
                       urlencode, "quote", quote_url),
              "any");
   zxv_export("certs",
-             zx_props("where", zxv_bind(certs_where, zx_import("../http/client.c",
+             zx_props("where", zxv_bind(certs_where, zx_import("ziran/http/client.c",
                                                                "http_ca_bundle"))),
              "any");
   zxv_export("cookies",
