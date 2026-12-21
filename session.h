@@ -34,9 +34,9 @@ static Value adapter_send(Value a, Value args) {
         zx_equal(val, lookup(defaults, key, 1))) {
       continue;
     }
-    zx_method(wire, "push", zx_props("name", k, "value", val));
+    zxv_append(wire, zx_props("name", k, "value", val));
   }
-  Value url = zx_get(p, "url"), address = zx_get(zx_method(url, "split", "#"), 0);
+  Value url = zx_get(p, "url"), address = zx_get(py_split(url, zx("#")), 0);
   double ms = ceil(1000 * zx_number(opt(options, "timeout", zx(120))));
   if (!(ms >= 1 && ms <= 120000)) {
     py_throw("ValueError", "Timeout outside the transport range");
@@ -95,7 +95,7 @@ static Value get_adapter(Value s, Value args) {
   for (size_t i = 0; i < zx_length(names); i++) {
     Value name = zx_get(names, i);
     if ((py_absent(chosen) || zx_length(name) > zx_length(chosen)) &&
-        zx_truth(zx_method(url, "startsWith", lower(name)))) {
+        zxv_starts_with(url, lower(name))) {
       chosen = name;
     }
   }
@@ -145,15 +145,15 @@ static Value target(Value s, Value args) {
 static Value origin(Value url) {
   Value u = zx_call(split_url, url), scheme = lower(zx_get(u, 0)),
         authority = lower(zx_get(u, 1));
-  int at = zx_number(zx_method(authority, "lastIndexOf", "@"));
+  double at = zxv_find_last(authority, zx("@"), INFINITY);
   if (at >= 0) {
-    authority = zx_method(authority, "slice", at + 1);
+    authority = zxv_units_after(authority, at + 1);
   }
-  if (zx_equal(scheme, "http") && zx_truth(zx_method(authority, "endsWith", ":80"))) {
-    authority = zx_method(authority, "slice", 0, -3);
+  if (zx_equal(scheme, "http") && zxv_ends_with(authority, zx(":80"))) {
+    authority = zxv_units(authority, 0, zx_length(authority) - 3);
   }
-  if (zx_equal(scheme, "https") && zx_truth(zx_method(authority, "endsWith", ":443"))) {
-    authority = zx_method(authority, "slice", 0, -4);
+  if (zx_equal(scheme, "https") && zxv_ends_with(authority, zx(":443"))) {
+    authority = zxv_units(authority, 0, zx_length(authority) - 4);
   }
   return zx_list(scheme, authority);
 }
@@ -165,9 +165,9 @@ static Value strip_auth(Value s, Value args) {
   if (!zx_equal(host, zx_get(b, 1))) {
     return zx_bool(1);
   }
-  int upgrade = zx_equal(from, "http") && zx_equal(to, "https") &&
-                zx_number(zx_method(host, "lastIndexOf", ":")) <=
-                    zx_number(zx_method(host, "lastIndexOf", "]"));
+  int upgrade =
+      zx_equal(from, "http") && zx_equal(to, "https") &&
+      zxv_find_last(host, zx(":"), INFINITY) <= zxv_find_last(host, zx("]"), INFINITY);
   return zx_bool(!zx_equal(from, to) && !upgrade);
 }
 
@@ -263,11 +263,11 @@ static Value follow(Value s, Value r, Value p, Value opts, int collect) {
     if (zx_length(history) >= zx_number(zx_get(s, "max_redirects"))) {
       py_throw("TooManyRedirects", "Exceeded redirect limit");
     }
-    zx_method(history, "push", r);
+    zxv_append(history, r);
     p = next;
     r = send_one(s, p, opts);
-    zx_set(r, "history", zx_method(history, "slice", 0));
-    zx_method(responses, "push", r);
+    zx_set(r, "history", py_list_copy(history));
+    zxv_append(responses, r);
   }
   return collect ? responses : r;
 }

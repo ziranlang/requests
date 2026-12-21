@@ -12,11 +12,11 @@ static Value opt(Value obj, const char *key, Value otherwise) {
 }
 
 static Value lower(Value v) {
-  return zx_method(zx_text(v), "toLowerCase");
+  return py_lower(zx_text(v));
 }
 
 static Value upper(Value v) {
-  return zx_method(zx_text(v), "toUpperCase");
+  return py_upper(zx_text(v));
 }
 
 static Value text_of(Value v) {
@@ -124,11 +124,11 @@ static Value form(Value data) {
         for (size_t j = 0; j < zx_length(v); j++) {
           Value item = zx_get(v, j);
           if (!py_absent(item)) {
-            zx_method(pairs, "push", zx_list(zx_get(pair, 0), item));
+            zxv_append(pairs, zx_list(zx_get(pair, 0), item));
           }
         }
       } else {
-        zx_method(pairs, "push", pair);
+        zxv_append(pairs, pair);
       }
     }
   }
@@ -148,20 +148,20 @@ static Value hook_change(Value ctx, Value args) {
     py_throw("ValueError", "Unsupported event specified");
   }
   if (zx_truth(zx_get(ctx, 1))) {
-    Value i = zx_method(list, "indexOf", fn);
-    if (zx_number(i) < 0) {
+    double i = zxv_index(list, fn, 0);
+    if (i < 0) {
       return zx_bool(0);
     }
-    zx_method(list, "splice", i, 1);
+    zxv_splice(list, i, 1, zx_undefined());
     return zx_bool(1);
   }
   if (zx_equal(zxv_typeof(fn), "function")) {
-    zx_method(list, "push", fn);
+    zxv_append(list, fn);
   } else if (!py_absent(fn)) {
     for (size_t i = 0; i < zx_length(fn); i++) {
       Value f = zx_get(fn, i);
       if (zx_equal(zxv_typeof(f), "function")) {
-        zx_method(list, "push", f);
+        zxv_append(list, f);
       }
     }
   }
@@ -178,8 +178,7 @@ static void init_hooks(Value obj, Value hooks) {
 }
 
 static Value prepare_url(Value p, Value args) {
-  Value url = zx_method(text_of(zx_get(args, 0)), "trimStart"),
-        u = zx_call(split_url, url);
+  Value url = py_lstrip(text_of(zx_get(args, 0))), u = zx_call(split_url, url);
   Value scheme = lower(zx_get(u, 0)), host = zx_get(u, 1), path = zx_get(u, 2),
         query = zx_get(u, 3), frag = zx_get(u, 4);
   if (!zx_length(scheme)) {
@@ -190,10 +189,10 @@ static Value prepare_url(Value p, Value args) {
       py_throw("InvalidURL", "No host supplied");
     }
     /* Userinfo is case sensitive; only the hostname is normalized. */
-    int at = zx_number(zx_method(host, "lastIndexOf", "@"));
+    double at = zxv_find_last(host, zx("@"), INFINITY);
     host = at < 0 ? lower(host)
-                  : zx_join(zx_method(host, "slice", 0, at + 1),
-                            lower(zx_method(host, "slice", at + 1)));
+                  : zx_join(zxv_units(host, 0, at + 1),
+                            lower(zxv_units_after(host, at + 1)));
     if (!zx_length(path)) {
       path = zx("/");
     }
@@ -225,10 +224,9 @@ static Value prepare_headers(Value p, Value args) {
   Value h = mapping(zx_get(args, 0), 1), keys = zxv_keys(h);
   for (size_t i = 0; i < zx_length(keys); i++) {
     Value k = zx_get(keys, i), v = zx_get(h, k);
-    if (!zxv_is_string(v) || !zx_length(k) || zx_truth(zx_method(k, "includes", ":")) ||
-        !zx_equal(zx_method(v, "trimStart"), v) ||
-        zx_truth(zx_method(zx_join(k, v), "includes", "\n")) ||
-        zx_truth(zx_method(zx_join(k, v), "includes", "\r"))) {
+    if (!zxv_is_string(v) || !zx_length(k) || zxv_find(k, zx(":"), 0) >= 0 ||
+        !zx_equal(py_lstrip(v), v) || zxv_find(zx_join(k, v), zx("\n"), 0) >= 0 ||
+        zxv_find(zx_join(k, v), zx("\r"), 0) >= 0) {
       py_throw("InvalidHeader", "Invalid HTTP header");
     }
   }
@@ -270,10 +268,10 @@ static Value json_body(Value v, Value ancestors) {
   if (!zx_equal(zxv_typeof(v), "object") || py_is_bytes(v)) {
     py_throw("TypeError", "Object is not JSON serializable");
   }
-  if (zx_number(zx_method(ancestors, "indexOf", v)) >= 0) {
+  if (zxv_index(ancestors, v, 0) >= 0) {
     py_throw("InvalidJSONError", "Circular reference detected");
   }
-  zx_method(ancestors, "push", v);
+  zxv_append(ancestors, v);
   int array = zxv_is_array(v);
   Value items = array ? v : py_map_entries(v), parts = zx_array();
   for (size_t i = 0; i < zx_length(items); i++) {
@@ -282,10 +280,10 @@ static Value json_body(Value v, Value ancestors) {
     if (!array) {
       encoded = zx_join(zx_call(quote_json, zx_text(zx_get(item, 0))), ": ", encoded);
     }
-    zx_method(parts, "push", encoded);
+    zxv_append(parts, encoded);
   }
-  zx_method(ancestors, "pop");
-  return zx_join(array ? "[" : "{", zx_method(parts, "join", ", "), array ? "]" : "}");
+  py_list_pop(ancestors);
+  return zx_join(array ? "[" : "{", py_join(zx(", "), parts), array ? "]" : "}");
 }
 
 #include "multipart.h"
@@ -379,11 +377,20 @@ static Value prepare_cookies(Value p, Value args) {
         parts = zx_array();
   zx_set(p, "_cookies", cookies);
   for (size_t i = 0; i < zx_length(names); i++) {
-    Value k = zx_get(names, i);
-    zx_method(parts, "push", zx_join(k, "=", zx_get(cookies, k)));
+    Value k = zx_get(names, i), v = zx_get(cookies, k);
+    /* http.cookiejar writes a cookie without a value as its bare name and
+     * accepts only text otherwise. */
+    if (py_absent(v)) {
+      zxv_append(parts, k);
+    } else if (zxv_is_string(v)) {
+      zxv_append(parts, zx_join(k, "=", v));
+    } else {
+      py_throw_val("TypeError", zx_join("expected string or bytes-like object, got '",
+                                        py_type_name(v), "'"));
+    }
   }
   if (zx_length(parts) && py_absent(lookup(zx_get(p, "headers"), zx("Cookie"), 1))) {
-    zx_set(zx_get(p, "headers"), "Cookie", zx_method(parts, "join", "; "));
+    zx_set(zx_get(p, "headers"), "Cookie", py_join(zx("; "), parts));
   }
   return zx_null();
 }

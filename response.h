@@ -57,10 +57,9 @@ static Value resp_json_document(Value self) {
     if (zx_equal(codec, "utf-16") || zx_equal(codec, "utf-16-le") ||
         zx_equal(codec, "utf-16-be") || zx_equal(codec, "utf-32") ||
         zx_equal(codec, "utf-32-le") || zx_equal(codec, "utf-32-be")) {
-      int width = zx_truth(zx_method(codec, "startsWith", "utf-16")) ? 2 : 4;
+      int width = zxv_starts_with(codec, zx("utf-16")) ? 2 : 4;
       int bom = zx_equal(codec, "utf-16") || zx_equal(codec, "utf-32");
-      int little =
-          bom ? byte_at(data, 0) == 255 : zx_truth(zx_method(codec, "endsWith", "-le"));
+      int little = bom ? byte_at(data, 0) == 255 : zxv_ends_with(codec, zx("-le"));
       ZxWideDecoded result = zx_bytes_decode_wide(
           bom ? zx_method(data, "slice", width) : data, width, little);
       if (strcmp(result.code, "ok") == 0) {
@@ -175,9 +174,8 @@ static Value resp_json_decode(Value context, Value args) {
     zx_set(numeric, names[i], py_truth(callback) ? callback : zx_null());
   }
   ZxJsonReadOptions options = zx_json_read_defaults();
-  options.allow_controls =
-      !py_truth(zx_truth(zx_method(keys, "includes", "strict")) ? zx_get(kw, "strict")
-                                                                : zx_bool(1));
+  options.allow_controls = !py_truth(
+      zxv_index(keys, zx("strict"), 0) >= 0 ? zx_get(kw, "strict") : zx_bool(1));
   options.on_number = zxv_bind(json_number, numeric);
   options.literal_names = zx_list(zx("NaN"), zx("Infinity"), zx("-Infinity"));
   options.on_literal = zxv_bind(json_constant, numeric);
@@ -193,7 +191,7 @@ static Value resp_json_decode(Value context, Value args) {
 static Value resp_json(Value self, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
-  if (!py_absent(kw) && zx_truth(zx_method(zxv_keys(kw), "includes", "self"))) {
+  if (!py_absent(kw) && zxv_index(zxv_own_keys(kw), zx("self"), 0) >= 0) {
     py_throw("TypeError", "Response.json() got multiple values for argument 'self'");
   }
   if (n) {
@@ -218,13 +216,20 @@ static Value resp_json(Value self, Value args) {
   return zx_undefined();
 }
 
+/* A reason or URL as an f-string prints it: None reads "None". */
+static Value text_or_none(Value value) {
+  return py_absent(value) ? zx("None") : value;
+}
+
 static Value resp_raise(Value self, Value args) {
   (void)args;
   Value code = zx_get(self, "status_code");
   if (zx_number(code) >= 400 && zx_number(code) < 600) {
     Value message =
-        zx_join(code, zx_number(code) < 500 ? " Client Error: " : " Server Error: ",
-                zx_get(self, "reason"), " for url: ", zx_get(self, "url"));
+        zx_join(py_number_repr(code),
+                zx_number(code) < 500 ? " Client Error: " : " Server Error: ",
+                text_or_none(zx_get(self, "reason")),
+                " for url: ", text_or_none(zx_get(self, "url")));
     zxv_throw(zx_props("kind", "HTTPError", "$type",
                        zx_get(request_exception_types, "HTTPError"), "message", message,
                        "response", self, "request", zx_get(self, "request"), "args",
@@ -399,19 +404,17 @@ static Value resp_lines(Value self, Value args) {
     return out;
   }
   if (py_absent(sep)) {
-    text =
-        zx_method(zx_method(zx_method(zx_method(text, "split", "\r\n"), "join", "\n"),
-                            "split", "\r"),
-                  "join", "\n");
+    text = zxv_replace_all(zxv_replace_all(text, zx("\r\n"), zx("\n")), zx("\r"),
+                           zx("\n"));
   }
-  Value lines = zx_method(text, "split", py_absent(sep) ? zx("\n") : text_of(sep));
+  Value lines = py_split(text, py_absent(sep) ? zx("\n") : text_of(sep));
   size_t len = zx_length(lines);
   if (py_absent(sep) && len && zx_equal(zx_get(lines, len - 1), "")) {
     len--;
   }
   for (size_t i = 0; i < len; i++) {
     Value line = zx_get(lines, i);
-    zx_method(out, "push", unicode ? line : bytes_of(line));
+    zxv_append(out, unicode ? line : bytes_of(line));
   }
   return out;
 }
@@ -421,27 +424,26 @@ static Value parse_links(Value header) {
   if (py_absent(header)) {
     return out;
   }
-  Value links = zx_method(header, "split", ",");
+  Value links = py_split(header, zx(","));
   for (size_t i = 0; i < zx_length(links); i++) {
-    Value fields = zx_method(zx_get(links, i), "split", ";"),
-          url = zx_method(zx_get(fields, 0), "trim");
-    if (zx_truth(zx_method(url, "startsWith", "<")) &&
-        zx_truth(zx_method(url, "endsWith", ">"))) {
-      url = zx_method(url, "slice", 1, -1);
+    Value fields = py_split(zx_get(links, i), zx(";")),
+          url = py_strip(zx_get(fields, 0));
+    if (zxv_starts_with(url, zx("<")) && zxv_ends_with(url, zx(">"))) {
+      url = zxv_units(url, 1, zx_length(url) - 2);
     }
     Value link = zx_props("url", url);
     for (size_t j = 1; j < zx_length(fields); j++) {
-      Value part = zx_method(zx_get(fields, j), "trim"),
-            at = zx_method(part, "indexOf", "=");
-      if (zx_number(at) < 1) {
+      Value part = py_strip(zx_get(fields, j));
+      double at = zxv_find(part, zx("="), 0);
+      if (at < 1) {
         continue;
       }
-      Value val = zx_method(zx_method(part, "slice", zx_number(at) + 1), "trim");
-      if (zx_truth(zx_method(val, "startsWith", "\"")) &&
-          zx_truth(zx_method(val, "endsWith", "\""))) {
-        val = zx_method(val, "slice", 1, -1);
+      Value val = py_strip(zxv_units_after(part, at + 1));
+      if (zxv_starts_with(val, zx("\"")) && zxv_ends_with(val, zx("\"")) &&
+          zx_length(val) >= 2) {
+        val = zxv_units(val, 1, zx_length(val) - 2);
       }
-      zx_set(link, zx_method(part, "slice", 0, at), val);
+      zx_set(link, zxv_units(part, 0, at), val);
     }
     zx_set(out, opt(link, "rel", url), link);
   }
@@ -517,7 +519,7 @@ static Value response_property(Value context, Value args) {
           if (zx_truth(zx_get(next, "done"))) {
             break;
           }
-          zx_method(chunks, "push", zx_get(next, "value"));
+          zxv_append(chunks, zx_get(next, "value"));
         }
         data = zx_call(zx_import("ziran/bytes/buffer.c", "zx_buffer_concat"), chunks);
       }
@@ -570,17 +572,17 @@ static Value make_response(Value code, Value url, Value headers, Value content,
         encoding = zx_null();
   Value data = py_absent(content) ? zx_null() : bytes_of(content);
   if (!py_absent(type)) {
-    Value fields = zx_method(type, "split", ";");
+    Value fields = py_split(type, zx(";"));
     Value mime = lower(zx_get(fields, 0));
     if (zx_equal(mime, "application/json")) {
       encoding = zx("utf-8");
-    } else if (zx_truth(zx_method(mime, "startsWith", "text/"))) {
+    } else if (zxv_starts_with(mime, zx("text/"))) {
       encoding = zx("ISO-8859-1");
     }
     for (size_t i = 1; i < zx_length(fields); i++) {
-      Value param = zx_method(zx_get(fields, i), "trim");
-      if (zx_truth(zx_method(lower(param), "startsWith", "charset="))) {
-        encoding = zx_method(param, "slice", 8);
+      Value param = py_strip(zx_get(fields, i));
+      if (zxv_starts_with(lower(param), zx("charset="))) {
+        encoding = zxv_units_after(param, 8);
       }
     }
   }

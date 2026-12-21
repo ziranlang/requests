@@ -70,8 +70,7 @@ static Value multipart_body(Value data, Value files, Value *content_type) {
     } else if (!py_absent(v) && !py_absent(zx_get(v, "read"))) {
       Value path = zx_get(v, "name");
       if (!py_absent(path)) {
-        filename = zx_method(path, "slice",
-                             zx_number(zx_method(path, "lastIndexOf", "/")) + 1);
+        filename = zxv_units_after(path, zxv_find_last(path, zx("/"), INFINITY) + 1);
       }
     }
     if (!py_absent(v)) {
