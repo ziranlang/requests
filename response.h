@@ -197,9 +197,11 @@ static Value resp_json(Value self, Value args) {
     py_throw("TypeError", "Response.json() got multiple values for argument 'self'");
   }
   if (n) {
-    py_throw_val("TypeError", zx_join("Response.json() takes 1 positional argument "
-                                      "but ",
-                                      n + 1, " were given"));
+    char message[80];
+    snprintf(message, sizeof message,
+             "Response.json() takes 1 positional argument but %.0f were given",
+             (double)n + 1);
+    py_throw("TypeError", message);
   }
   Value doc = resp_json_document(self);
   Value result = zxv_protect(zxv_bind(resp_json_decode, zx_list(doc, kw)));
