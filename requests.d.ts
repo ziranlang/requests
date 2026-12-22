@@ -51,8 +51,11 @@ export declare const logging: {
   ERROR: number;
   CRITICAL: number;
 };
+
 export declare function NullHandler(...args: any[]): any;
+
 export declare function check_compatibility(...args: any[]): any;
+
 export declare const exceptions: any;
 export declare const URLRequired: any;
 export declare const TooManyRedirects: any;
@@ -76,9 +79,15 @@ export declare const post: any;
 export declare const head: any;
 export declare const get: any;
 export declare const request: any;
+
 export declare function session(...args: any[]): any;
+
 export declare function Session(...args: any[]): any;
+
 export declare const codes: any;
+
 export declare function Response(...args: any[]): any;
+
 export declare function PreparedRequest(...args: any[]): any;
+
 export declare function Request(...args: any[]): any;
