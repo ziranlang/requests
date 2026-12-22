@@ -9,44 +9,50 @@ export declare const ssl: {
   CERT_OPTIONAL: number;
   CERT_REQUIRED: number;
 };
-export declare const hooks: { default_hooks: unknown; HOOKS: unknown };
-export declare const utils: { default_headers: unknown; guess_json_utf: unknown };
-export declare const structures: { CaseInsensitiveDict: unknown };
-export declare const cookies: {
-  cookiejar_from_dict: unknown;
-  RequestsCookieJar: unknown;
+export declare const hooks: { default_hooks: (...arg0: any[]) => any; HOOKS: string[] };
+export declare const utils: {
+  default_headers: (...arg0: any[]) => any;
+  guess_json_utf: (...arg0: any[]) => any;
 };
-export declare const certs: { where: unknown };
+export declare const structures: { CaseInsensitiveDict: (...arg0: any[]) => any };
+export declare const cookies: {
+  cookiejar_from_dict: (...arg0: any[]) => any;
+  RequestsCookieJar: (...arg0: any[]) => any;
+};
+export declare const certs: { where: (...arg0: any[]) => string };
 export declare const compat: {
   urljoin: any;
   urlsplit: any;
   urlencode: any;
   quote: any;
 };
-export declare const auth: { HTTPBasicAuth: unknown };
-export declare const adapters: { HTTPAdapter: unknown; DEFAULT_POOLSIZE: number };
-export declare const sessions: { Session: unknown; session: unknown };
+export declare const auth: { HTTPBasicAuth: (...arg0: any[]) => any };
+export declare const adapters: {
+  HTTPAdapter: (...arg0: any[]) => any;
+  DEFAULT_POOLSIZE: number;
+};
+export declare const sessions: {
+  Session: (...arg0: any[]) => any;
+  session: (...arg0: any[]) => any;
+};
 export declare const models: {
-  Request: unknown;
-  Response: unknown;
-  PreparedRequest: unknown;
+  Request: (...arg0: any[]) => any;
+  Response: (...arg0: any[]) => any;
+  PreparedRequest: (...arg0: any[]) => any;
   DEFAULT_REDIRECT_LIMIT: number;
 };
-export declare const warnings: { WarningMessage: unknown };
+export declare const warnings: { WarningMessage: (...arg0: any[]) => any };
 export declare const logging: {
-  getLevelName: unknown;
-  NullHandler: unknown;
+  getLevelName: (...arg0: any[]) => any;
+  NullHandler: (...arg0: any[]) => any;
   DEBUG: number;
   INFO: number;
   WARNING: number;
   ERROR: number;
   CRITICAL: number;
 };
-
 export declare function NullHandler(...args: any[]): any;
-
 export declare function check_compatibility(...args: any[]): any;
-
 export declare const exceptions: any;
 export declare const URLRequired: any;
 export declare const TooManyRedirects: any;
@@ -70,15 +76,9 @@ export declare const post: any;
 export declare const head: any;
 export declare const get: any;
 export declare const request: any;
-
 export declare function session(...args: any[]): any;
-
 export declare function Session(...args: any[]): any;
-
 export declare const codes: any;
-
 export declare function Response(...args: any[]): any;
-
 export declare function PreparedRequest(...args: any[]): any;
-
 export declare function Request(...args: any[]): any;

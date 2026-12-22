@@ -275,6 +275,28 @@ static void zx_module_init(void) {
   }
   zx_set(exceptions, "BaseHTTPError", base_http_error);
   zx_set(exceptions, "CompatJSONDecodeError", zx_get(types, "JSONDecodeError"));
+  zxv_type_source(
+      "export declare const hooks: { default_hooks: (...args: any[]) => any; HOOKS: "
+      "string[] };\n"
+      "export declare const utils: { default_headers: (...args: any[]) => any; "
+      "guess_json_utf: (...args: any[]) => any };\n"
+      "export declare const structures: { CaseInsensitiveDict: (...args: any[]) => any "
+      "};\n"
+      "export declare const cookies: { cookiejar_from_dict: (...args: any[]) => any; "
+      "RequestsCookieJar: (...args: any[]) => any };\n"
+      "export declare const certs: { where: (...args: any[]) => string };\n"
+      "export declare const auth: { HTTPBasicAuth: (...args: any[]) => any };\n"
+      "export declare const adapters: { HTTPAdapter: (...args: any[]) => any; "
+      "DEFAULT_POOLSIZE: number };\n"
+      "export declare const sessions: { Session: (...args: any[]) => any; session: "
+      "(...args: any[]) => any };\n"
+      "export declare const models: { Request: (...args: any[]) => any; Response: "
+      "(...args: any[]) => any; PreparedRequest: (...args: any[]) => any; "
+      "DEFAULT_REDIRECT_LIMIT: number };\n"
+      "export declare const warnings: { WarningMessage: (...args: any[]) => any };\n"
+      "export declare const logging: { getLevelName: (...args: any[]) => any; "
+      "NullHandler: (...args: any[]) => any; DEBUG: number; INFO: number; WARNING: "
+      "number; ERROR: number; CRITICAL: number };\n");
   zxv_export("exceptions", exceptions);
   zxv_export("check_compatibility", zxv_bind(compatibility, zx_null()));
   zxv_export("NullHandler", zxv_bind(null_handler, zx_null()));
