@@ -9,12 +9,11 @@
 #include "../python/py_json_error.h"
 
 static Value request_exception_types;
+static Value request_logging;
 static Value exception(Value kind, Value args);
 
 static void requests_throw_val(const char *kind, Value message) {
-  zxv_throw(zx_props("kind", kind, "message", message, "args",
-                     py_tuple_from_array(zx_list(message)), "$type",
-                     zx_get(request_exception_types, kind)));
+  zxv_throw(exception(zx(kind), zx_list(message)));
 }
 
 static void requests_throw(const char *kind, const char *message) {
@@ -28,6 +27,51 @@ static void requests_throw(const char *kind, const char *message) {
 #include "session.h"
 #include "status_codes.h"
 
+static Value add_note(Value self, Value args) {
+  Value note = zx_get(args, 0);
+  if (zx_length(args) != 1 || !zxv_is_string(note)) {
+    py_throw("TypeError", "note must be a str");
+  }
+  Value notes = zx_get(self, "__notes__");
+  if (py_absent(notes)) {
+    notes = zx_array();
+    zx_set(self, "__notes__", notes);
+  }
+  if (!zxv_is_array(notes)) {
+    py_throw("TypeError", "__notes__ is not a list");
+  }
+  zxv_append(notes, note);
+  return zx_null();
+}
+
+static Value with_traceback(Value self, Value args) {
+  Value tb = zx_get(args, 0);
+  if (zx_length(args) != 1 ||
+      (!py_absent(tb) && !zx_equal(zx_get(tb, "kind"), "traceback"))) {
+    py_throw("TypeError", "__traceback__ must be a traceback or None");
+  }
+  zx_set(self, "__traceback__", py_absent(tb) ? zx_null() : tb);
+  return self;
+}
+
+static Value get_written(Value state, Value args) {
+  (void)args;
+  Value n = zx_get(state, 0);
+  if (py_absent(n) || zx_equal(n, -1)) {
+    py_throw("AttributeError", "characters_written");
+  }
+  return n;
+}
+
+static Value set_written(Value state, Value args) {
+  Value n = zx_get(args, 0);
+  if (!zxv_is_number(n) || py_is_float(n)) {
+    py_throw("TypeError", "characters_written must be an integer");
+  }
+  zx_set(state, 0, n);
+  return zx_null();
+}
+
 static Value exception(Value kind, Value args) {
   Value kw;
   size_t n = py_split_args(args, &kw);
@@ -35,6 +79,24 @@ static Value exception(Value kind, Value args) {
   Value out = zx_props("kind", kind, "message", message, "args",
                        py_tuple_from_array(zxv_range(args, 0, n)), "$type",
                        zx_get(request_exception_types, kind));
+  zx_set(out, "add_note", zxv_bind(add_note, out));
+  zx_set(out, "with_traceback", zxv_bind(with_traceback, out));
+  zx_set(out, "__traceback__", zx_null());
+  if (!zxv_ends_with(kind, zx("Warning")) && !zx_equal(kind, "BaseHTTPError")) {
+    Value written = zx_array();
+    zxv_define_property(out, zx("characters_written"),
+                        zx_props("get", zxv_bind(get_written, written), "set",
+                                 zxv_bind(set_written, written)));
+    int os_args = n >= 2 && n <= 5 && !zx_equal(kind, "JSONDecodeError");
+    int file = os_args && n >= 3 && !py_absent(zx_get(args, 2));
+    zx_set(out, "errno", os_args ? message : zx_null());
+    zx_set(out, "strerror", os_args ? zx_get(args, 1) : zx_null());
+    zx_set(out, "filename", file ? zx_get(args, 2) : zx_null());
+    zx_set(out, "filename2", file && n == 5 ? zx_get(args, 4) : zx_null());
+    if (file) {
+      zx_set(out, "args", py_tuple_from_array(zxv_range(args, 0, 2)));
+    }
+  }
   Value response = opt(kw, "response", zx_null());
   zx_set(out, "response", response);
   zx_set(out, "request", opt(kw, "request", opt(response, "request", zx_null())));
@@ -108,12 +170,6 @@ static Value certs_where(Value ctx, Value args) {
   return path;
 }
 
-static Value null_handler(Value ctx, Value args) {
-  (void)ctx;
-  return zx_props("level", py_arg(args, zx_length(args), 0, zx_null(), NULL, zx(0)),
-                  "filters", zx_array(), "name", zx_null());
-}
-
 static Value log_level(Value ctx, Value args) {
   (void)ctx;
   Value level = zx_get(args, 0);
@@ -127,6 +183,98 @@ static Value log_level(Value ctx, Value args) {
     }
   }
   return zx_join("Level ", level);
+}
+
+static Value checked_level(Value level) {
+  if (zxv_is_string(level)) {
+    if (zx_equal(level, "WARN")) {
+      return zx(30);
+    }
+    if (zx_equal(level, "FATAL")) {
+      return zx(50);
+    }
+    Value n = log_level(zx_null(), zx_list(level));
+    if (!zxv_is_number(n)) {
+      py_throw("ValueError", "Unknown level");
+    }
+    return n;
+  }
+  if (!zxv_is_number(level) || py_is_float(level)) {
+    py_throw("TypeError", "Level not an integer or a valid string");
+  }
+  return level;
+}
+
+static Value handler_method(Value state, Value args) {
+  Value self = zx_get(state, 0), key = zx_get(state, 1), arg = zx_get(args, 0);
+  Value filters = zx_get(self, "filters");
+  if (zx_equal(key, "setLevel")) {
+    zx_set(self, "level", checked_level(arg));
+  } else if (zx_equal(key, "get_name")) {
+    return zx_get(self, "name");
+  } else if (zx_equal(key, "set_name")) {
+    zx_set(self, "name", arg);
+  } else if (zx_equal(key, "handleError")) {
+    if (zx_truth(zx_get(request_logging, "raiseExceptions"))) {
+      py_throw("AttributeError", "'NoneType' object has no attribute 'tb_frame'");
+    }
+  } else if (zx_equal(key, "createLock")) {
+    zx_set(self, "lock", zx_null());
+  } else if (zx_equal(key, "close")) {
+    zx_set(self, "_closed", zx_bool(1));
+  } else if (zx_equal(key, "setFormatter")) {
+    zx_set(self, "formatter", arg);
+  } else if (zx_equal(key, "format")) {
+    Value formatter = zx_get(self, "formatter");
+    if (!py_absent(formatter)) {
+      return zx_method(formatter, "format", arg);
+    }
+    Value message = zx_method(arg, "getMessage");
+    zx_set(arg, "message", message);
+    return message;
+  } else if (zx_equal(key, "addFilter") || zx_equal(key, "removeFilter")) {
+    for (int i = 0; i < zx_length(filters); i++) {
+      if (zx_equal(zx_get(filters, i), arg)) {
+        if (zx_equal(key, "removeFilter")) {
+          zxv_splice(filters, i, 1, zx_undefined());
+        }
+        return zx_null();
+      }
+    }
+    if (zx_equal(key, "addFilter")) {
+      zxv_append(filters, arg);
+    }
+  } else if (zx_equal(key, "filter")) {
+    for (int i = 0; i < zx_length(filters); i++) {
+      Value f = zx_get(filters, i);
+      Value result = py_absent(zx_get(f, "filter")) ? zx_call(f, arg)
+                                                    : zx_method(f, "filter", arg);
+      if (!zx_truth(result)) {
+        return zx_bool(0);
+      }
+    }
+    return arg;
+  }
+  /* NullHandler has no output stream or lock. */
+  return zx_null();
+}
+
+static Value null_handler(Value ctx, Value args) {
+  (void)ctx;
+  Value kw;
+  size_t n = py_split_args(args, &kw);
+  Value level = checked_level(py_arg(args, n, 0, kw, "level", zx(0)));
+  Value self =
+      zx_props("level", level, "filters", zx_array(), "name", zx_null(), "lock",
+               zx_null(), "formatter", zx_null(), "_closed", zx_bool(0));
+  const char *methods[] = {"acquire",      "addFilter",    "close",       "createLock",
+                           "emit",         "filter",       "flush",       "format",
+                           "get_name",     "handle",       "handleError", "release",
+                           "removeFilter", "setFormatter", "setLevel",    "set_name"};
+  for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); i++) {
+    zx_set(self, methods[i], zxv_bind(handler_method, zx_list(self, methods[i])));
+  }
+  return self;
 }
 
 static Value warning_message(Value ctx, Value args) {
@@ -296,14 +444,15 @@ static void zx_module_init(void) {
       "export declare const warnings: { WarningMessage: (...args: any[]) => any };\n"
       "export declare const logging: { getLevelName: (...args: any[]) => any; "
       "NullHandler: (...args: any[]) => any; DEBUG: number; INFO: number; WARNING: "
-      "number; ERROR: number; CRITICAL: number };\n");
+      "number; ERROR: number; CRITICAL: number; raiseExceptions: boolean };\n");
   zxv_export("exceptions", exceptions);
   zxv_export("check_compatibility", zxv_bind(compatibility, zx_null()));
   zxv_export("NullHandler", zxv_bind(null_handler, zx_null()));
-  zxv_export("logging",
-             zx_props("getLevelName", zxv_bind(log_level, zx_null()), "NullHandler",
-                      zxv_bind(null_handler, zx_null()), "DEBUG", 10, "INFO", 20,
-                      "WARNING", 30, "ERROR", 40, "CRITICAL", 50));
+  request_logging =
+      zx_props("getLevelName", zxv_bind(log_level, zx_null()), "NullHandler",
+               zxv_bind(null_handler, zx_null()), "DEBUG", 10, "INFO", 20, "WARNING",
+               30, "ERROR", 40, "CRITICAL", 50, "raiseExceptions", zx_bool(1));
+  zxv_export("logging", request_logging);
   zxv_export("warnings",
              zx_props("WarningMessage", zxv_bind(warning_message, zx_null())));
   zxv_export("models", zx_props("Request", zxv_bind(request_ctor, zx_null()),

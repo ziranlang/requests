@@ -50,6 +50,7 @@ export declare const logging: {
   WARNING: number;
   ERROR: number;
   CRITICAL: number;
+  raiseExceptions: boolean;
 };
 
 export declare function NullHandler(...args: any[]): any;

@@ -230,10 +230,10 @@ static Value resp_raise(Value self, Value args) {
                 zx_number(code) < 500 ? " Client Error: " : " Server Error: ",
                 text_or_none(zx_get(self, "reason")),
                 " for url: ", text_or_none(zx_get(self, "url")));
-    zxv_throw(zx_props("kind", "HTTPError", "$type",
-                       zx_get(request_exception_types, "HTTPError"), "message", message,
-                       "response", self, "request", zx_get(self, "request"), "args",
-                       py_tuple_from_array(zx_list(message))));
+    Value error = exception(zx("HTTPError"), zx_list(message));
+    zx_set(error, "response", self);
+    zx_set(error, "request", zx_get(self, "request"));
+    zxv_throw(error);
   }
   return zx_null();
 }
