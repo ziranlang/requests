@@ -4,12 +4,12 @@
   "license": "BSD-3-Clause AND Apache-2.0",
   "description": "Requests-compatible HTTP client API.",
   "dependencies": {
-    "ziran/bytes": "9b7c7953b69be9dec2ca61ce18f742d8ca7d3c02",
-    "ziran/python": "7e8288903fc81655bc4d409a2946b3a7fbc45b9e",
-    "ziran/http": "5f042e63f73f25003b0478ba94a3f977cdcd84ed",
-    "ziran/json": "49983f0e0b4e1269c8f1939cbacc6f9d3b9d1463",
-    "ziran/python-urllib": "4160a309cc39892abbb17a9e999c5093e61e15e4",
-    "ziran/text": "c9e4dc846f76b61e54428ab8efa39a501cc40df9"
+    "ziran/bytes": "625fdf807a9769bb39e95514efc228456058676c",
+    "ziran/python": "c6ab5b4f30266fbcd48af2871eff72535788fc4a",
+    "ziran/http": "544a41ab1d3e9dc6c180b61e8420a21f86d38056",
+    "ziran/json": "317631630d72ffdbb1832c38f65ef3f3725db106",
+    "ziran/python-urllib": "96e1299fae36f1f50b35e7967209f76bd9e6077f",
+    "ziran/text": "bd30b7e4919ee131d0aa89a0409e5dfde138c41c"
   },
   "entries": {
     "requests": {
