@@ -5,10 +5,10 @@
   "description": "Requests-compatible HTTP client API.",
   "dependencies": {
     "ziran/bytes": "c4f58ca2c8ae17dc8f2f0b802d8868a25685c79c",
-    "ziran/python": "020101651d9d2714bfecae68efabebdbaf35fc33",
-    "ziran/http": "cae85029035f2a808a38171780ebece54e564e37",
-    "ziran/json": "a131cd9a4578582c3ae9fae71b47d1d3198ee7b2",
-    "ziran/python-urllib": "4c98df74765de186734dca6c02e6883a3951f2fc",
+    "ziran/python": "b7af9a40c8765766ece182c002176a96cd92955a",
+    "ziran/http": "b29b0a79a90d5513ad7805944145320b68881ce1",
+    "ziran/json": "3c1dd8170b0bbd7e18e554f095391706fbdd67cd",
+    "ziran/python-urllib": "da2e355086d8736085dec0746812e19e7c35bb87",
     "ziran/text": "22cd27196261afe2d3bc5515da2979d1e23b197e"
   },
   "entries": {
