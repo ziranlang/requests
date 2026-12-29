@@ -62,7 +62,7 @@ nested namespaces. Shared host transport limits still apply. A passing public
 name probe establishes its observed operations only.
 
 The SDK retains the pinned 118-name inventory and comparison evidence at
-[Requests coverage](https://ziran-lang.org/coverage/requests). Its source checkout
+[Requests coverage](https://ziran.run/coverage/requests). Its source checkout
 contains six-frontend probes, real loopback transport tests and a research/gap
 record in `tests/coverage/requests`. These are separate from CI, Android device
 verification and publication of a package or site.
